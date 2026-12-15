@@ -70,3 +70,35 @@ signing/reputation or public Windows release claim is made by these results.
 
 Tests use generated loopback-only SSH/HTTP/TLS fixtures and disposable user
 scopes. Private reports and machine details stay outside the public checkout.
+
+## Native SSH terminal qualification
+
+Use a matching Windows x64 or ARM64 runner with the system OpenSSH Client,
+WebView2 Runtime and a signed-in interactive desktop for the UI checks. Run
+the test driver with Python 3.11 or newer and AsyncSSH 2.24.1 in a test-only
+environment. The app uses its packaged native Python and the system OpenSSH.
+The fixture creates a fresh private temporary directory, random credential
+names, two loopback SSH endpoints and an echo listener. It erases its own
+credentials and files at the end.
+
+Run the following from the integrated checkout. Use the portable ZIP built for
+the runner’s native architecture and a new report path.
+
+```powershell
+python tests/windows_terminal_native.py --portable $portable --report terminal-results.json
+if ($LASTEXITCODE) { throw 'Native terminal qualification failed' }
+```
+
+The driver verifies the portable manifest, then executes its unmodified
+desktop, helper and worker in the private fixture. The explicit
+`--terminal-smoke-test` desktop entry point requires the test package inside
+the temporary fixture directory. The fixture supplies its own authenticated
+loopback controller. Each SSH hop must point to a loopback fixture identity.
+
+The checks cover a passphrase-protected key, password-authenticated Firewall,
+PTY resizing, input gating and rejection of an unpinned hop. An independent
+SSH forward carries traffic on the same open stream before and after tab
+cleanup. The UI checks exercise the packaged panel and offline xterm assets.
+A passing JSON report includes the ZIP digest and completed checks. On a
+non-interactive runner, `--worker-only` limits the result to the native worker
+and forward checks.

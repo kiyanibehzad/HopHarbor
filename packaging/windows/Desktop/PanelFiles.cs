@@ -8,7 +8,7 @@ internal sealed partial class PanelForm
 {
     private bool fileDialogActive;
 
-    private void ExportConfiguration(WebView2 view, long generation, string source, byte[] document)
+    private void ExportConfiguration(WebView2 view, long generation, string source, byte[] document, bool openSsh = false)
     {
         if (fileDialogActive || !Visible || !CurrentDocument(view, generation, source)) return;
         fileDialogActive = true;
@@ -21,10 +21,10 @@ internal sealed partial class PanelForm
                 if (!CurrentDocument(view, generation, source) || !Visible) return;
                 using var dialog = new SaveFileDialog
                 {
-                    Title = "Export HopHarbor configuration",
-                    FileName = "HopHarbor-configuration.json",
-                    Filter = "JSON configuration (*.json)|*.json",
-                    DefaultExt = "json", AddExtension = true, OverwritePrompt = true,
+                    Title = openSsh ? "Export OpenSSH configuration" : "Export HopHarbor configuration",
+                    FileName = openSsh ? "HopHarbor-ssh-config.conf" : "HopHarbor-configuration.json",
+                    Filter = openSsh ? "OpenSSH configuration (*.conf)|*.conf" : "JSON configuration (*.json)|*.json",
+                    DefaultExt = openSsh ? "conf" : "json", AddExtension = true, OverwritePrompt = true,
                     CheckPathExists = true, RestoreDirectory = true
                 };
                 if (dialog.ShowDialog(this) == DialogResult.OK && CurrentDocument(view, generation, source))

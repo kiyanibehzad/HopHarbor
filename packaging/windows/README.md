@@ -6,18 +6,18 @@ Every platform uses one shared HopHarbor version and build.
 
 ## Download and install
 
-**HopHarbor 1.4.3 · build 16 — Windows preview** is available in the
-[shared release](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3).
+**HopHarbor 1.5.0 · build 18 — Windows preview** uses the
+[shared release](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
 The release notes record the build and validation scope for these packages.
 See the [previous native ARM64 validation](../../docs/windows-arm64-validation-1.4.2.md) for version 1.4.2.
 
 | Computer | Installer |
 | --- | --- |
-| Intel / AMD x64 | [Download x64 Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-x64-setup.exe) |
-| Windows 11 ARM64 | [Download ARM64 Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-arm64-setup.exe) |
+| Intel / AMD x64 | [Download x64 Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-x64-setup.exe) |
+| Windows 11 ARM64 | [Download ARM64 Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-arm64-setup.exe) |
 
-[Portable ZIPs](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3) and
-[Windows SHA-256 checksums](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-Windows-1.4.3-SHA256SUMS.txt)
+[Portable ZIPs](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0) and
+[Windows SHA-256 checksums](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-Windows-1.5.0-SHA256SUMS.txt)
 are available in the same release. Run Setup as your ordinary signed-in user,
 choose the optional sign-in/desktop shortcuts, and open **HopHarbor** from Start.
 The installers are unsigned. Both setup engines are x64; the ARM64 installer
@@ -38,6 +38,28 @@ The desktop panel uses WinForms and Microsoft Edge WebView2. The independent
 background controller uses the Windows OpenSSH **Client**, embedded CPython and
 HopHarbor's own Windows proxy frontend. Credentials use Windows Credential Manager. No SSH Server, inbound firewall
 rule, administrator service or WSL distribution is required.
+
+## SSH terminal and OpenSSH configuration
+
+Open **Sessions**, then choose **Open in Terminal** on a saved Session. The
+Terminal sidebar entry also opens the session picker. Each tab owns its SSH
+connection and uses the Session’s authentication method and any saved Firewall
+hops. Verify the host keys for the destination and each hop in Sessions before
+opening a terminal. Input becomes available after OpenSSH confirms login.
+
+Right-click a tab to rename, duplicate, disconnect, reconnect or close it.
+Reconnect keeps the current shell until the replacement authenticates. Drag
+tabs to reorder them. Use **Ctrl+Shift+T** for the picker, **Ctrl+Shift+D** to
+duplicate, **Ctrl+Shift+W** to close and **Ctrl+Tab** to cycle. Multiline
+paste asks for confirmation and displays the destination tab. Returning to
+Sessions or hiding the panel in the tray keeps open terminals alive. Quitting
+the panel closes its terminal tabs. Port forwarding runs independently.
+
+In **Tools**, choose **Import configuration** to preview a HopHarbor JSON or
+OpenSSH config before applying it. **Export OpenSSH** shows the supported
+entries and any omissions. Choose Save to write the configuration through the
+Windows file dialog. Credentials and verified host keys stay in their local
+stores.
 
 ## Installation layout
 
@@ -109,12 +131,12 @@ existing frontend implementation.
 Use the shared source tag for these packages.
 
 ```sh
-git clone --branch v1.4.3 --depth 1 https://github.com/kiyanibehzad/HopHarbor.git
+git clone --branch v1.5.0 --depth 1 https://github.com/kiyanibehzad/HopHarbor.git
 git -C HopHarbor rev-parse HEAD
 ```
 
 Verify that HEAD equals the source commit listed in the
-[1.4.3 release](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3).
+[1.5.0 release](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
 
 Build each architecture using `python3 packaging/build_windows.py --arch arm64`
 (or `x64`) with explicit `--output-dir`, `--cache-dir` and `--dotnet` paths. Run

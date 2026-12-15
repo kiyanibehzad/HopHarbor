@@ -6,10 +6,10 @@
   #error Supply /DOutputDir=the-private-output-directory
 #endif
 #ifndef AppVersion
-  #define AppVersion "1.4.4"
+  #define AppVersion "1.5.0"
 #endif
 #ifndef AppBuild
-  #define AppBuild "17"
+  #define AppBuild "18"
 #endif
 #ifndef TargetArch
   #error Supply /DTargetArch=arm64 or x64

@@ -26,12 +26,15 @@ internal sealed partial class PanelForm
             ExportConfiguration(view, generation, source, document);
             return;
         }
+        HandleWorkspaceMessage(view, generation, source, json);
         switch (PanelRecoveryPolicy.Command(json))
         {
             case "ready":
                 acceptedReadyMessages++;
+                panelReady = true;
                 CancelRecovery();
                 needsRecovery = false;
+                PublishCount();
                 // Success does not erase rolling attempt history: intermittent
                 // success cannot bypass the three-per-minute ceiling.
                 break;
@@ -74,6 +77,8 @@ internal sealed partial class PanelForm
     private void ScheduleRecovery(WebView2 view, long generation, bool manual)
     {
         if (IsDisposed || !ReferenceEquals(browser, view) || generation != viewGeneration) return;
+        HideTerminal();
+        panelReady = false;
         needsRecovery = true;
         if (!Visible || WindowState == FormWindowState.Minimized || pendingRecovery is not null) return;
         int? delay = recoveryPolicy.Delay(manual, Environment.TickCount64);

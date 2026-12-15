@@ -34,12 +34,14 @@ internal static class Program
             string data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HopHarbor");
             bool background = false;
             bool smoke = false;
+            bool terminalFixture = false;
             bool quitPanel = false;
             for (int i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--data-dir" && i + 1 < args.Length) data = args[++i];
                 else if (args[i] == "--background") background = true;
                 else if (args[i] == "--smoke-test") smoke = true;
+                else if (args[i] == "--terminal-smoke-test") { smoke = true; terminalFixture = true; }
                 else if (args[i] == "--quit-panel") quitPanel = true;
                 else throw new InvalidOperationException("Unrecognized HopHarbor launch option.");
             }
@@ -48,6 +50,11 @@ internal static class Program
             if (smoke && (background || !Path.GetFileName(data).StartsWith("HopHarbor-Smoke-", StringComparison.OrdinalIgnoreCase)
                 || !data.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("UI smoke tests require a separate HopHarbor-Smoke-* directory inside this user's temporary directory.");
+            if (terminalFixture && (quitPanel || !Path.GetFileName(data).StartsWith("HopHarbor-Smoke-terminal-", StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(Path.GetDirectoryName(data), Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())), StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."))),
+                                  Path.Combine(data, "fixture-app"), StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("The terminal fixture requires its own temporary copy of the package.");
             string sid = WindowsIdentity.GetCurrent().User?.Value ?? throw new InvalidOperationException("Cannot identify this Windows user.");
             string identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid + "\n" + data.ToUpperInvariant())))[..24];
             using var showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\HopHarbor.Show." + identity);
@@ -55,7 +62,7 @@ internal static class Program
             using var instance = new Mutex(true, "Local\\HopHarbor.Panel." + identity, out bool first);
             if (quitPanel) { if (!first) quitEvent.Set(); return 0; }
             if (!first) { showEvent.Set(); return 0; }
-            using var form = new PanelForm(data, showEvent, quitEvent, background, smoke);
+            using var form = new PanelForm(data, showEvent, quitEvent, background, smoke, terminalFixture);
             Application.Run(form);
             return 0;
         }
@@ -77,6 +84,7 @@ internal sealed partial class PanelForm : Form
     private readonly EventWaitHandle quitEvent;
     private readonly bool startBackground;
     private readonly bool smokeTest;
+    private readonly bool terminalFixture;
     private readonly NotifyIcon tray;
     private readonly System.Windows.Forms.Timer eventTimer;
     private WebView2? browser;
@@ -99,7 +107,7 @@ internal sealed partial class PanelForm : Form
     [DllImport("user32.dll")]
     private static extern bool DestroyIcon(IntPtr icon);
 
-    public PanelForm(string dataDirectory, EventWaitHandle show, EventWaitHandle quit, bool background, bool smoke)
+    public PanelForm(string dataDirectory, EventWaitHandle show, EventWaitHandle quit, bool background, bool smoke, bool terminalFixture)
     {
         app = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
         data = dataDirectory;
@@ -107,6 +115,7 @@ internal sealed partial class PanelForm : Form
         quitEvent = quit;
         startBackground = background;
         smokeTest = smoke;
+        this.terminalFixture = terminalFixture;
         Text = "HopHarbor";
         Width = 1120; Height = 760;
         MinimumSize = new Size(780, 560);
@@ -137,6 +146,7 @@ internal sealed partial class PanelForm : Form
                 ScheduleRecovery(browser, viewGeneration, manual: false);
         };
         SystemEvents.UserPreferenceChanged += ThemeChanged;
+        SystemEvents.PowerModeChanged += TerminalPowerChanged;
         FormClosing += (_, e) => { if (!allowClose && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; HidePanel(); } };
         Shown += async (_, _) =>
         {
@@ -157,6 +167,7 @@ internal sealed partial class PanelForm : Form
                 await OpenPanelAsync();
                 if (smokeTest)
                 {
+                    if (terminalFixture) { await RunTerminalSmokeAsync(); return; }
 #if PANEL_AUTH_TESTS
                     await RunPanelAuthSmokeAsync();
 #else
@@ -318,7 +329,7 @@ internal sealed partial class PanelForm : Form
 #if PANEL_AUTH_TESTS
             if (startBackend && !smokeTest) await EnsureBackendAsync();
 #else
-            if (startBackend) await EnsureBackendAsync();
+            if (startBackend && !terminalFixture) await EnsureBackendAsync();
 #endif
             ControlStamp? stamp = ReadControlStamp();
             Control control = await ReadControlAsync();
@@ -350,6 +361,7 @@ internal sealed partial class PanelForm : Form
             core.FrameCreated += (_, e) =>
             {
                 if (!ReferenceEquals(browser, view) || generation != viewGeneration) return;
+                HideTerminal();
                 bridgeRevoked = true;
                 documentActive = false;
                 CancelRecovery();
@@ -405,10 +417,10 @@ internal sealed partial class PanelForm : Form
                     ScheduleRecovery(view, generation, manual: false);
                 }
             };
-            string version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "1.4.4";
-            string build = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(x => x.Key == "HopHarborBuild")?.Value ?? "17";
+            string version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "1.5.0";
+            string build = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(x => x.Key == "HopHarborBuild")?.Value ?? "18";
             string metadata = JsonSerializer.Serialize(new { version, build });
-            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HopHarborNativeVersion=" + metadata + ";window.HopHarborPlatform='win32';window.HopHarborSystemDark=" + (SystemDark() ? "true" : "false") + ";");
+            await core.AddScriptToExecuteOnDocumentCreatedAsync("window.HopHarborNativeVersion=" + metadata + ";window.HopHarborPlatform='win32';window.HopHarborNativeTerminal=true;window.HopHarborSystemDark=" + (SystemDark() ? "true" : "false") + ";");
             if (restoredAppearance is "system" or "light" or "dark")
             {
                 string preference = JsonSerializer.Serialize(restoredAppearance);
@@ -442,6 +454,8 @@ internal sealed partial class PanelForm : Form
 
     private void ReleaseView()
     {
+        panelReady = false;
+        HideTerminal();
         viewGeneration++;
         documentActive = false;
         bridgeRevoked = false;
@@ -536,7 +550,7 @@ internal sealed partial class PanelForm : Form
             var overview = await EvaluateAsync("({title:document.getElementById('pageTitle').textContent,platform:window.HopHarborPlatform,version:document.getElementById('appVersion').textContent,fragment:location.hash,servers:document.getElementById('metricServers').textContent,tunnels:document.getElementById('metricTunnels').textContent})");
             Require(overview.GetProperty("servers").GetString() == "0" && overview.GetProperty("tunnels").GetString() == "0", "UI smoke test refuses a non-empty configuration.");
             Require(overview.GetProperty("title").GetString() == "Overview" && overview.GetProperty("platform").GetString() == "win32"
-                && overview.GetProperty("version").GetString()!.Contains("1.4.4") && overview.GetProperty("version").GetString()!.Contains("build 17")
+                && overview.GetProperty("version").GetString()!.Contains("1.5.0") && overview.GetProperty("version").GetString()!.Contains("build 18")
                 && overview.GetProperty("fragment").GetString() == "", "Overview, version or cleared bootstrap fragment failed.");
             checks.Add("Authenticated empty Overview, Windows platform, version and cleared bootstrap fragment");
             int idleTools = privateToolInvocations;
@@ -593,6 +607,8 @@ internal sealed partial class PanelForm : Form
         if (disposing)
         {
             SystemEvents.UserPreferenceChanged -= ThemeChanged;
+            SystemEvents.PowerModeChanged -= TerminalPowerChanged;
+            CloseTerminalView();
             eventTimer.Stop(); eventTimer.Dispose(); ReleaseView();
             tray.Visible = false; tray.Dispose(); trayIcon?.Dispose();
         }

@@ -21,8 +21,8 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '1.4.4'
-BUILD = 17
+VERSION = '1.5.0'
+BUILD = 18
 SDK_VERSION = '10.0.403'
 PYTHON_VERSION = '3.14.9'
 WEBVIEW_VERSION = '1.0.4314.35'
@@ -37,8 +37,10 @@ PYTHON_SHA256 = {
     'arm64': 'a8212664f7622ebc0cb0f9a42d7beee36cebedab97ff47c6bba668cfd85b676d',
 }
 APP_FILES = ('manager.py', 'log_policy.py', 'wake_monitor.py', 'session_tools.py', 'configuration_portability.py', 'release_check.py', 'ssh_hop.py',
-             'askpass.py', 'windows_platform.py', 'windows_proxy.py', 'windows_session.py', 'install_windows.py')
-WEB_FILES = ('web/index.html', 'web/app.js')
+             'askpass.py', 'windows_platform.py', 'windows_proxy.py', 'windows_session.py', 'windows_conpty.py', 'windows_terminal.py', 'install_windows.py')
+WEB_FILES = ('web/index.html', 'web/app.js') + tuple('packaging/terminal/' + name for name in (
+    'index.html', 'terminal.js', 'terminal.css', 'vendor/xterm.css', 'vendor/xterm.js',
+    'vendor/addon-fit.js', 'vendor/xterm-LICENSE', 'vendor/addon-fit-LICENSE'))
 VENDOR_FILES = tuple('vendor/windows/' + name for name in (
     'DOTNET-LICENSE.txt', 'DOTNET-THIRD-PARTY-NOTICES.txt',
     'WINDOWSDESKTOP-LICENSE.txt', 'WEBVIEW2-LICENSE.txt',

@@ -222,6 +222,16 @@ internal static class Program
         WindowsFiles.ValidateDirectory(data);
         WindowsFiles.ValidateDirectory(app);
         var config = Path.Combine(data, "ssh_config");
+        var scope = Environment.GetEnvironmentVariable("HOPHARBOR_TERMINAL_SCOPE");
+        if (scope != null)
+        {
+            if (!Regex.IsMatch(scope, @"\Ahh-proof-[a-f0-9]{32}\z")) throw new InvalidDataException();
+            var runtime = Path.Combine(data, "runtime");
+            WindowsFiles.ValidateDirectory(runtime);
+            var directory = Path.Combine(runtime, scope);
+            WindowsFiles.ValidateDirectory(directory);
+            config = Path.Combine(directory, "ssh_config");
+        }
         using (WindowsFiles.OpenPrivateRead(config)) { }
         var helper = Path.Combine(app, "bin", "HopHarborHelper.exe");
         using (WindowsFiles.OpenPrivateRead(helper)) { }
@@ -229,6 +239,9 @@ internal static class Program
         var target = host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
         var environment = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
             .ToDictionary(entry => (string)entry.Key, entry => (string?)entry.Value ?? "", StringComparer.OrdinalIgnoreCase);
+        environment.Remove("HOPHARBOR_AUTH_MARKER");
+        environment.Remove("HOPHARBOR_AUTH_NONCE");
+        environment.Remove("HOPHARBOR_AUTH_GENERATION");
         environment["PM_SERVER_ID"] = id;
         environment["PM_DATA_DIR"] = data;
         environment["HOPHARBOR_APP"] = app;
