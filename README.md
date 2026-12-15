@@ -78,21 +78,51 @@ The installer builds the native app and Keychain helper, installs a per-user Lau
 
 [macOS file locations and advanced installation options](#macos-installation-details) · [Create your first Session](#first-session)
 
-## Screenshots — 1.4.2 · build 15
+## Screenshots — 1.5.0 · build 18
 
-Captured on **macOS** using the shared HopHarbor panel. These are macOS captures, not native Ubuntu or Windows screenshots. All names, `demo` usernames, documentation-only addresses and connection states are **synthetic examples**, not personal settings or live server connections.
+The shared panel and Terminal are shown in a browser fixture with synthetic Sessions, documentation-only addresses and simulated shell output. The gallery follows your light or dark preference.
 
-### Sessions, colors and connection controls
+### Overview
 
-![HopHarbor 1.4.2 on macOS: Session cards, color strips and connection controls with synthetic demo data](docs/images/macos-1.4.2-sessions.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-overview-dark.webp">
+  <img src="docs/images/1.5.0-overview-light.webp" alt="Overview with synthetic Session and forwarding activity">
+</picture>
+
+### Sessions
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-sessions-dark.webp">
+  <img src="docs/images/1.5.0-sessions-light.webp" alt="Session cards with synthetic connection settings and controls">
+</picture>
+
+### Port Forwarding
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-forwarding-dark.webp">
+  <img src="docs/images/1.5.0-forwarding-light.webp" alt="Synthetic SOCKS, HTTP, and TCP forwarding groups">
+</picture>
+
+### Terminal
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-terminal-dark.webp">
+  <img src="docs/images/1.5.0-terminal-light.webp" alt="Tabbed SSH Terminal with simulated command output">
+</picture>
+
+### Configuration tools
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-tools-dark.webp">
+  <img src="docs/images/1.5.0-tools-light.webp" alt="Tools menu showing portable JSON and OpenSSH exchange">
+</picture>
 
 ### Firewall dependencies
 
-![HopHarbor 1.4.2 on macOS: Firewall details showing synthetic direct and transitive Session dependencies](docs/images/macos-1.4.2-firewall.png)
-
-### Tools: Import and Export
-
-![HopHarbor 1.4.2 on macOS: Tools menu with configuration Import and Export using synthetic demo data](docs/images/macos-1.4.2-tools.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-firewall-dark.webp">
+  <img src="docs/images/1.5.0-firewall-light.webp" alt="Firewall details with synthetic direct and indirect dependencies">
+</picture>
 
 ## How it runs
 

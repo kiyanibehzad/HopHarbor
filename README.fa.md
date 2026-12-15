@@ -76,21 +76,51 @@ open "$HOME/Applications/HopHarbor.app"
 
 برنامه در `~/Applications/HopHarbor.app` و داده‌های خصوصی در `~/Library/Application Support/HopHarbor` قرار می‌گیرند. گزینه‌های نصب سفارشی در [راهنمای کامل مک](README.md#macos-installation-details) آمده‌اند.
 
-## تصاویر برنامه — 1.4.2 · بیلد 15
+## تصاویر برنامه — 1.5.0 · بیلد 18
 
-این تصاویر از پنل مشترک HopHarbor روی **macOS** ثبت شده‌اند؛ تصویر بومی اوبونتو یا ویندوز نیستند. همهٔ نام‌ها، کاربر `demo`، آدرس‌های مخصوص مستندسازی و وضعیت اتصال‌ها **نمونه‌های ساختگی** هستند و تنظیمات شخصی یا اتصال زندهٔ سرورها را نشان نمی‌دهند.
+این تصاویر از محیط آزمایشی مرورگر با اتصال‌های ساختگی، آدرس‌های مخصوص مستندات و خروجی شبیه‌سازی‌شدهٔ ترمینال گرفته شده‌اند. گالری با حالت روشن یا تیرهٔ دستگاه هماهنگ است.
 
-### Sessionها، رنگ‌ها و کنترل اتصال
+### نمای کلی
 
-![HopHarbor 1.4.2 روی مک: کارت‌های Session، نوار رنگ و کنترل اتصال با دادهٔ نمایشی ساختگی](docs/images/macos-1.4.2-sessions.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-overview-dark.webp">
+  <img src="docs/images/1.5.0-overview-light.webp" alt="نمای کلی با فعالیت نمونهٔ اتصال‌ها و پورت‌فورواردها">
+</picture>
+
+### اتصال‌ها
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-sessions-dark.webp">
+  <img src="docs/images/1.5.0-sessions-light.webp" alt="کارت‌های Session با مشخصات ساختگی و کنترل‌های اتصال">
+</picture>
+
+### پورت‌فوروارد
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-forwarding-dark.webp">
+  <img src="docs/images/1.5.0-forwarding-light.webp" alt="گروه‌های نمونهٔ پورت‌فوروارد SOCKS، HTTP و TCP">
+</picture>
+
+### ترمینال
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-terminal-dark.webp">
+  <img src="docs/images/1.5.0-terminal-light.webp" alt="ترمینال زبانه‌دار SSH با خروجی شبیه‌سازی‌شده">
+</picture>
+
+### ابزارهای تنظیمات
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-tools-dark.webp">
+  <img src="docs/images/1.5.0-tools-light.webp" alt="منوی Tools با گزینه‌های تبادل JSON و OpenSSH">
+</picture>
 
 ### وابستگی‌های Firewall
 
-![HopHarbor 1.4.2 روی مک: جزئیات Firewall و وابستگی مستقیم و چندمرحله‌ای Sessionهای ساختگی](docs/images/macos-1.4.2-firewall.png)
-
-### منوی Tools: ورود و خروج تنظیمات
-
-![HopHarbor 1.4.2 روی مک: گزینه‌های Import و Export در منوی Tools با دادهٔ نمایشی ساختگی](docs/images/macos-1.4.2-tools.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/1.5.0-firewall-dark.webp">
+  <img src="docs/images/1.5.0-firewall-light.webp" alt="جزئیات وابستگی‌های مستقیم و غیرمستقیم با دادهٔ ساختگی">
+</picture>
 
 ## اجرای پس‌زمینه و اجزای برنامه
 
