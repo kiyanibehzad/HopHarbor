@@ -264,7 +264,8 @@ def parse_openssh(text, local_username=None):
 def openssh_aliases(servers):
     # Reserve literal names first, so a generated slug cannot steal a usable
     # existing alias. Sorted IDs make collisions independent of display order.
-    aliases, used = {}, set()
+    # "ProxyJump none" disables the route, even when a Host of that name exists.
+    aliases, used = {}, {'none'}
     ordered = sorted(servers, key=lambda s: s['id'])
     for server in ordered:
         name = server.get('name', '')

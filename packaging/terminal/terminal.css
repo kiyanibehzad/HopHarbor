@@ -197,6 +197,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   border-radius: 10px;
   -webkit-user-select: none;
 }
+#tabMenu.ctrl-shortcuts { width: min(244px, calc(100vw - 12px)); }
 #tabMenu button { width: 100%; display: flex; align-items: center; gap: 9px; padding: 0 8px; height: 28px; font-weight: 450; }
 #tabMenu button svg { width: 15px; height: 15px; }
 #tabMenu kbd { margin-left: auto; color: var(--subtle); font: inherit; font-size: 12px; }

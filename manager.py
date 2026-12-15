@@ -37,8 +37,8 @@ from session_tools import (SessionTools, EndpointFailure, EndpointProofError,
 from configuration_portability import ConfigurationTools, normalize_color
 from release_check import ReleaseChecker
 
-VERSION = '1.4.4'
-BUILD = 17
+VERSION = '1.5.0'
+BUILD = 18
 MAC_VERSION = VERSION
 MAC_BUILD = BUILD
 ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')

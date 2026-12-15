@@ -153,6 +153,19 @@ class OpenSSHTests(unittest.TestCase):
         self.assertEqual(len({x.lower() for x in aliases.values()}),4)
         self.assertEqual(aliases['d'],'Example-Firewall')
 
+    def test_reserved_jump_alias_preserves_firewall_on_roundtrip(self):
+        for name in ('none', 'NONE', 'None!'):
+            with self.subTest(name=name):
+                config = {'servers': [
+                    dict(id='one', name=name, host='192.0.2.1', username='demo'),
+                    dict(id='two', name='app', host='192.0.2.2', username='demo', jump_id='one')
+                ], 'tunnels': []}
+                text = export_openssh(config)['text']
+                document, _ = parse_openssh(text, 'demo')
+                gateway, endpoint = document['sessions']
+                self.assertNotEqual(gateway['name'].lower(), 'none')
+                self.assertEqual(endpoint['jump_id'], gateway['id'])
+
     def test_export_roundtrip_reports_unsupported_and_never_exports_secrets(self):
         source=json.loads((Path(__file__).parents[1]/'docs/examples/hopharbor-config-v1.example.json').read_text())
         config={'servers':source['sessions'],'tunnels':source['forwards']}

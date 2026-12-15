@@ -21,6 +21,7 @@ class Element {
     const classes = new Set();
     this.classList = {
       add: name => classes.add(name),
+      contains: name => classes.has(name),
       remove: name => classes.delete(name),
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name)
     };
@@ -31,6 +32,8 @@ class Element {
   getAttribute(key) { return this.attributes.get(key) ?? null; }
   removeAttribute(key) { this.attributes.delete(key); }
   querySelectorAll() { return []; }
+  getBoundingClientRect() { return {left: 180, top: 0, width: 920, height: 640}; }
+  close() { this.open = false; }
   addEventListener(type, callback) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
     this.listeners.get(type).push(callback);
@@ -40,7 +43,8 @@ class Element {
   }
 }
 
-async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie = true, status = null} = {}) {
+async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie = true, status = null,
+                        platform, terminal = false} = {}) {
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, new Element(id));
@@ -52,6 +56,8 @@ async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie 
   const document = {
     hidden: false,
     activeElement: null,
+    body: new Element('body'),
+    querySelector: () => null,
     documentElement: {dataset: {appearance: 'system'}},
     getElementById: element,
     createElement: name => new Element(name),
@@ -59,6 +65,7 @@ async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie 
     addEventListener() {}
   };
   const window = {
+    HopHarborNativeTerminal: terminal,
     matchMedia: () => ({matches: false, addEventListener() {}}),
     addEventListener() {}
   };
@@ -69,6 +76,8 @@ async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie 
     postMessage: message => messages.push(JSON.parse(JSON.stringify(message)))
   }}};
   const context = vm.createContext({
+    ResizeObserver: class { observe() {} },
+    MutationObserver: class { observe() {} },
     window, document, location, URLSearchParams, AbortController,
     history: {replaceState: () => { location.hash = ''; }},
     localStorage: {
@@ -91,7 +100,7 @@ async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie 
       } else {
         code = service.status ?? (service.cookie ? 200 : 401);
         if (code === 200 && method !== 'GET') service.mutations++;
-        data = code === 200 ? {servers: [], tunnels: [], logs: [], service: {version: 'test', build: 1}}
+        data = code === 200 ? {servers: [], tunnels: [], logs: [], service: {platform, version: 'test', build: 1}}
           : {error: code === 403 ? 'Requests from outside this panel are not allowed.'
             : 'Panel authentication is required. Reopen the app.'};
       }
@@ -110,6 +119,33 @@ async function harness({bridge = process.argv[4] || 'webkit', hash = '', cookie 
 }
 
 const cases = {
+  async terminal_requires_native_capability_and_authenticated_panel() {
+    for (const platform of ['darwin','linux','win32','unsupported']) {
+      for (const terminal of [false, true]) {
+        const h = await harness({platform, terminal});
+        const enabled = terminal && platform !== 'unsupported';
+        assert.equal(h.elements.get('terminalNav').hidden, !enabled);
+        h.evaluate("goView('terminal')");
+        assert.equal(h.evaluate('currentView') === 'terminal', enabled);
+        assert.equal(h.messages.some(m => m.action === 'terminalLayout' && m.visible), enabled);
+        if (!enabled) continue;
+        h.evaluate("goView('dashboard')");
+        assert.deepEqual(h.messages.at(-1), {action:'terminalLayout', visible:false});
+        h.service.cookie = false;
+        await h.evaluate('refresh(true)');
+        h.evaluate('window.hopTerminalPanel.show()');
+        assert.equal(h.evaluate('currentView'), 'dashboard');
+      }
+    }
+  },
+  async native_openssh_export_uses_the_desktop_bridge() {
+    for (const platform of ['darwin','linux','win32']) {
+      const h = await harness({platform});
+      h.evaluate("sshExport = {text: 'Host demo'}");
+      await h.elements.get('saveOpenSSH').click();
+      assert.deepEqual(h.messages.at(-1), {action:'exportOpenSSH', text:'Host demo'});
+    }
+  },
   async expired_cookie_requests_one_native_recovery() {
     const h = await harness();
     assert.deepEqual(h.messages, [{action: 'ready'}]);

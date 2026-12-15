@@ -19,6 +19,12 @@ class PanelAuthenticationTests(unittest.TestCase):
                     capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_terminal_requires_native_capability_and_authenticated_panel(self):
+        self.run_case('terminal_requires_native_capability_and_authenticated_panel')
+
+    def test_native_openssh_export_uses_the_desktop_bridge(self):
+        self.run_case('native_openssh_export_uses_the_desktop_bridge')
+
     def test_expired_cookie_requests_one_native_recovery(self):
         self.run_case('expired_cookie_requests_one_native_recovery')
 

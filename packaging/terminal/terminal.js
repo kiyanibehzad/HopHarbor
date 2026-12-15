@@ -17,6 +17,18 @@
   const actions = ['duplicate', 'connect', 'disconnect', 'reconnect'];
   const maxTabs = 8;
   const defaultFontSize = 13;
+  // The isolated terminal never needs access to the authenticated panel.
+  const platform = window.HopHarborTerminalPlatform ||
+    (/^Win/.test(navigator.platform) ? 'win32' : 'darwin');
+  const useCommand = platform === 'darwin';
+  if (!useCommand) {
+    element('newTab').title = 'New terminal (Ctrl+Shift+T)';
+    element('dimensions').title = 'Text size: Ctrl+Shift+Plus / Minus · Reset: Ctrl+Shift+0';
+    tabMenu.classList.add('ctrl-shortcuts');
+    for (const key of tabMenu.querySelectorAll('kbd')) {
+      key.textContent = key.textContent.replace('⌘', 'Ctrl+Shift+');
+    }
+  }
   let fontSize = defaultFontSize;
   let pendingPaste = null;
   let forcedTheme = null;
@@ -605,10 +617,21 @@
       }
       return;
     }
-    if (active && event.metaKey && !event.altKey && !event.ctrlKey && ['=', '+', '-', '0'].includes(key)) {
+    // Keep bare Ctrl combinations available to interactive shells. Shift
+    // changes the printed digits and punctuation on many keyboard layouts.
+    const shortcut = !event.altKey && !event.isComposing && (useCommand
+      ? event.metaKey && !event.ctrlKey
+      : event.ctrlKey && event.shiftKey && !event.metaKey);
+    let commandKey = key;
+    if (shortcut && !useCommand) {
+      if (/^Digit[0-9]$/.test(event.code)) commandKey = event.code.slice(-1);
+      else if (event.code === 'Minus') commandKey = '-';
+      else if (event.code === 'Equal') commandKey = '=';
+    }
+    if (active && shortcut && ['=', '+', '-', '0'].includes(commandKey)) {
       event.preventDefault();
       event.stopPropagation();
-      fontSize = key === '0' ? defaultFontSize : Math.max(9, Math.min(28, fontSize + (key === '-' ? -1 : 1)));
+      fontSize = commandKey === '0' ? defaultFontSize : Math.max(9, Math.min(28, fontSize + (commandKey === '-' ? -1 : 1)));
       size(active);
       return;
     }
@@ -617,10 +640,10 @@
       const rect = active.node.getBoundingClientRect();
       contextMenu(active, rect.left + 5, rect.bottom);
     }
-    else if (event.metaKey && key === 't') showPicker();
-    else if (event.metaKey && key === 'd' && active) run('duplicate', active);
-    else if (event.metaKey && key === 'w' && active) closeTab(active);
-    else if (event.metaKey && /^[1-8]$/.test(key) && Number(key) <= tabs.size) select(tabOrder()[Number(key) - 1]);
+    else if (shortcut && commandKey === 't') showPicker();
+    else if (shortcut && commandKey === 'd' && active) run('duplicate', active);
+    else if (shortcut && commandKey === 'w' && active) closeTab(active);
+    else if (shortcut && /^[1-8]$/.test(commandKey) && Number(commandKey) <= tabs.size) select(tabOrder()[Number(commandKey) - 1]);
     else if (event.ctrlKey && key === 'tab' && active) {
       const order = tabOrder();
       const target = (order.indexOf(active) + (event.shiftKey ? -1 : 1) + order.length) % order.length;
