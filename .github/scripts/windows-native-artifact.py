@@ -49,6 +49,7 @@ def file_sha256(path):
 
 
 def stage_portable(envelope, artifact, commit, tree, run_id, arch, destination):
+    """Verify both published candidates, and extract only the portable ZIP."""
     if (envelope.stat().st_size != artifact['size_in_bytes']
             or 'sha256:' + file_sha256(envelope) != artifact['digest']):
         raise ValueError('Unsigned artifact envelope differs from GitHub’s digest.')
@@ -67,18 +68,31 @@ def stage_portable(envelope, artifact, commit, tree, run_id, arch, destination):
             raise ValueError('Invalid build version marker.')
         prefix = f'HopHarbor-{version}-windows-{arch}'
         name = prefix + '-portable.zip'
-        files = {name, prefix + '-setup.exe', prefix + '-build.json', 'reviewed-inputs.json',
+        setup = prefix + '-setup.exe'
+        files = {name, setup, prefix + '-build.json', 'reviewed-inputs.json',
                  'sdk-verification.json', 'inno-verification.json', 'build-provenance.json', 'SHA256SUMS.txt'}
         if len(archive.namelist()) != len(files) or set(archive.namelist()) != files:
             raise ValueError('Unexpected contents of the unsigned build envelope.')
+        digests = provenance['artifacts']
+        if set(digests) != {name, setup} or any(not re.fullmatch(r'[0-9a-f]{64}', digest)
+                                               for digest in digests.values()):
+            raise ValueError('Expected SHA-256 provenance for the exact portable ZIP and Setup.')
+        rows = archive.read('SHA256SUMS.txt').decode('utf-8-sig').splitlines()
+        expected_rows = [f'{digest}  {filename}' for filename, digest in digests.items()]
+        if sorted(rows) != sorted(expected_rows):
+            raise ValueError('Unsigned build checksums differ from the ZIP and Setup provenance.')
+        with archive.open(setup) as source:
+            if hashlib.file_digest(source, 'sha256').hexdigest() != digests[setup]:
+                raise ValueError('Setup differs from its CI provenance.')
         with archive.open(name) as source, destination.open('xb') as target:
             shutil.copyfileobj(source, target)
-        expected_hash = provenance['artifacts'][name]
+        expected_hash = digests[name]
         if expected_hash != file_sha256(destination):
             destination.unlink()
             raise ValueError('Portable ZIP differs from its CI provenance.')
     return {'artifact_id': artifact['id'], 'envelope_digest': artifact['digest'],
-            'portable_sha256': expected_hash, 'source_commit': commit, 'source_tree': tree,
+            'portable_sha256': expected_hash, 'setup_filename': setup, 'setup_sha256': digests[setup],
+            'source_commit': commit, 'source_tree': tree,
             'build_run_id': run_id, 'architecture': arch, 'version': version,
             'build': provenance['build']}
 

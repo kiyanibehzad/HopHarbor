@@ -78,13 +78,20 @@ jobs:
           path: ${{ runner.temp }}/windows-native-envelope
           skip-decompress: true
           digest-mismatch: error
-      - name: Verify bytes and run the native terminal fixture
+      - name: Verify the original Setup and portable ZIP
+        id: provenance
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $audit = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/windows-native-evidence"
           $portable = "$env:RUNNER_TEMP/HopHarbor-reviewed-portable.zip"
           python .github/scripts/windows-native-artifact.py stage --commit $env:EXPECTED_COMMIT --run $env:BUILD_RUN --arch $env:ARCH --metadata "$env:RUNNER_TEMP/windows-native-artifact.json" --envelopes "$env:RUNNER_TEMP/windows-native-envelope" --portable "$portable" --evidence "$($audit.FullName)/source-artifact.json"
+      - name: Run the native terminal fixture
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $audit = "$env:RUNNER_TEMP/windows-native-evidence"
+          $portable = "$env:RUNNER_TEMP/HopHarbor-reviewed-portable.zip"
           $machine = python -c "import platform; print(platform.machine().lower())"
           $expected = @{x64='amd64'; arm64='arm64'}[$env:ARCH]
           if ($machine -cne $expected) { throw 'The fixture driver must use the native target architecture.' }
@@ -96,19 +103,21 @@ jobs:
             throw 'The WebView2 fixture needs an interactive desktop.'
           }
           python -m pip --isolated install --index-url https://pypi.org/simple --require-hashes --only-binary=:all: --no-compile -r .github/scripts/windows-native-requirements.txt
-          $resultPath = "$($audit.FullName)/terminal-native.json"
+          $resultPath = "$env:RUNNER_TEMP/windows-terminal-report.json"
           $arguments = @('--portable', $portable, '--report', $resultPath)
           if (-not $includeWebView2) { $arguments += '--worker-only' }
           python tests/windows_terminal_native.py @arguments
           $report = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-          $source = Get-Content -LiteralPath "$($audit.FullName)/source-artifact.json" -Raw | ConvertFrom-Json
+          $source = Get-Content -LiteralPath "$audit/source-artifact.json" -Raw | ConvertFrom-Json
           if ($report.ok -ne $true -or $report.webview2 -ne $includeWebView2 -or
               $report.package_sha256 -cne $source.portable_sha256 -or @($report.checks).Count -lt 6) {
             throw 'The native fixture result does not qualify the exact reviewed package and requested scope.'
           }
+          Move-Item -LiteralPath $resultPath -Destination "$audit/terminal-native.json"
           [ordered]@{ machine=$machine; image=$env:ImageOS; image_version=$env:ImageVersion; webview2_exercised=$includeWebView2; setup_exercised=$false } |
-            ConvertTo-Json | Set-Content -Encoding utf8 "$($audit.FullName)/runner.json"
+            ConvertTo-Json | Set-Content -Encoding utf8 "$audit/runner.json"
       - name: Retain only synthetic test evidence
+        if: ${{ !cancelled() && steps.provenance.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: native-terminal-${{ matrix.arch }}-${{ github.sha }}

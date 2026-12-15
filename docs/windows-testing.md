@@ -1,6 +1,6 @@
 # Windows validation records
 
-Current **1.4.2/build 15** evidence is recorded in
+Historical **1.4.2/build 15** evidence is recorded in
 [native Windows 11 ARM64 validation](windows-arm64-validation-1.4.2.md).
 The [1.3.2 ARM64 record](windows-arm64-validation-1.3.2.md) and
 [Windows 10 x64 recovery validation and historical protocol deadline failure](windows-panel-recovery.md)
@@ -102,3 +102,9 @@ cleanup. The UI checks exercise the packaged panel and offline xterm assets.
 A passing JSON report includes the ZIP digest and completed checks. On a
 non-interactive runner, `--worker-only` limits the result to the native worker
 and forward checks.
+
+The hosted workflow checks the Setup and portable ZIP digests against the
+matching unsigned build, then runs the terminal fixture with the portable ZIP.
+Setup installs only into the profile's private `LocalAppData\Programs\HopHarbor`
+directory. Testing installation and removal requires a disposable Windows user
+profile with the install directory available.
