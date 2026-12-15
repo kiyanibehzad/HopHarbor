@@ -10,6 +10,7 @@ internal sealed class TerminalWorker
     private readonly Process process;
     private readonly Channel<string> input = Channel.CreateBounded<string>(32);
     private bool stopping;
+    internal int? ExitCode { get; private set; }
     internal bool Authenticated { get; set; }
     internal string InputId { get; set; } = Guid.NewGuid().ToString("N");
     internal bool HasExited => stopping || process.HasExited;
@@ -78,6 +79,10 @@ internal sealed class TerminalWorker
             }
         }
         catch (InvalidOperationException) { }
-        finally { process.Dispose(); }
+        finally
+        {
+            if (process.HasExited) ExitCode = process.ExitCode;
+            process.Dispose();
+        }
     }
 }

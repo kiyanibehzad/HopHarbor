@@ -57,8 +57,11 @@ def relay(console, proof, child):
     stopped = threading.Event()
     draining = threading.Event()
     authenticated = threading.Event()
+    resize_lock = threading.Lock()
+    pending_resize = None
 
     def read_panel():
+        nonlocal pending_resize
         try:
             # No buffered Python stream lock held across interpreter shutdown.
             with os.fdopen(os.dup(sys.stdin.fileno()), 'rb', buffering=8192) as stream:
@@ -69,7 +72,12 @@ def relay(console, proof, child):
                     msg = json.loads(line)
                     action = msg.get('action')
                     if action == 'resize':
-                        incoming.put_nowait(('resize', (msg.get('cols'), msg.get('rows'))))
+                        size = (msg.get('cols'), msg.get('rows'))
+                        with resize_lock:
+                            if authenticated.is_set():
+                                incoming.put_nowait(('resize', size))
+                            else:
+                                pending_resize = size
                     elif action == 'input' and authenticated.is_set():
                         value = base64.b64decode(msg['data'], validate=True)
                         if not 0 < len(value) <= 8192:
@@ -88,7 +96,11 @@ def relay(console, proof, child):
                 except queue.Empty:
                     continue
                 if action == 'resize':
-                    console.resize(*value)
+                    try:
+                        console.resize(*value)
+                    except OSError:
+                        # A failed geometry update does not close an authenticated SSH session.
+                        pass
                 else:
                     view = memoryview(value)
                     while view and not stopped.is_set():
@@ -128,8 +140,11 @@ def relay(console, proof, child):
                 if time.monotonic() > deadline:
                     raise TimeoutError()
                 if proof.ready(child):
+                    with resize_lock:
+                        if pending_resize is not None:
+                            incoming.put_nowait(('resize', pending_resize))
+                        authenticated.set()
                     emit('authenticated')
-                    authenticated.set()
                     while early:
                         emit('output', data=base64.b64encode(early.popleft()).decode('ascii'))
             try:
@@ -167,23 +182,41 @@ def relay(console, proof, child):
         writer.join()
 
 
+def same_fixture_identity(actual, expected):
+    # Win32 and .NET may supply different 8.3/long spellings of the very same
+    # file. Both handles must pass the private-file, reparse and link checks.
+    with os.fdopen(native.open_private_file(actual, os.O_RDONLY), 'rb') as left, \
+         os.fdopen(native.open_private_file(expected, os.O_RDONLY), 'rb') as right:
+        return os.path.sameopenfile(left.fileno(), right.fileno())
+
+
 def run(data, ident, loopback_only=False):
+    def stage(name):
+        if loopback_only:
+            emit('stage', name=name)
+
+    stage('data-validated')
     app = Path(__file__).resolve().parent
     entries = servers(data)
     manager = Manager.__new__(Manager)
     manager.data, manager.app = data, app
     manager.config = {'servers': route(entries, ident), 'tunnels': []}
     manager.validate_all(manager.config)
+    stage('route-validated')
     if loopback_only:
         for row in manager.config['servers']:
             if (not ipaddress.ip_address(row['host']).is_loopback
                     or not re.fullmatch(r'term_(?:edge|jump|direct)_[a-f0-9]{16}', row['id'])
-                    or row.get('identity_file') and Path(row['identity_file']) != data / 'fixture identity'):
+                    or row.get('identity_file') and not same_fixture_identity(row['identity_file'], data / 'fixture identity')):
                 raise ValueError('Fixture sessions must use their own loopback identities.')
+            if row.get('identity_file') and Path(row['identity_file']) != data / 'fixture identity':
+                stage('identity-alias-matched')
+    stage('identity-validated')
     with os.fdopen(native.open_private_file(data / 'known_hosts', os.O_RDONLY), 'rb') as stream:
         pins = stream.read(1024 * 1024 + 1)
     if len(pins) > 1024 * 1024:
         raise ValueError('Invalid trust store.')
+    stage('pins-read')
     private = AuthenticationDirectory(data / 'runtime', 'hh-proof-')
     try:
         scope = Path(private.name)
@@ -207,11 +240,15 @@ def run(data, ident, loopback_only=False):
         env.update(proof.begin(child))
         argv = [ssh, '-F', str(config), '-tt', '-e', 'none', '-o', 'ClearAllForwardings=yes',
                 '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', *proof.options(), 'pm_' + ident]
+        stage('scope-ready')
         console = Console(argv, env)
+        stage('child-started')
         child.proc = console.process
         code = relay(console, proof, child)
         if code is not None:
             emit('exit', code=code)
+        else:
+            stage('relay-stopped')
     finally:
         private.cleanup()
 

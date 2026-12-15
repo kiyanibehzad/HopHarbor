@@ -4,6 +4,14 @@ namespace HopHarbor.Desktop;
 
 internal sealed partial class PanelForm
 {
+    private readonly Dictionary<string, int> terminalEvents = new();
+    private int? lastWorkerExit;
+
+    private void CountTerminalEvent(string name)
+    {
+        if (terminalFixture) terminalEvents[name] = terminalEvents.GetValueOrDefault(name) + 1;
+    }
+
     private static async Task UntilTerminalAsync(Func<bool> predicate, string failure)
     {
         for (int i = 0; i < 300; i++)
@@ -19,11 +27,13 @@ internal sealed partial class PanelForm
         var checks = new List<string>();
         string path = Path.Combine(data, "terminal-smoke.json");
         string stage = "panel";
+        var stages = new List<string>();
         void Report(string current, bool ok = false)
         {
             stage = current;
+            if (stages.Count == 0 || stages[^1] != current) stages.Add(current);
             // A timeout leaves the most recent completed write for the driver.
-            var report = new { ok, stage, checks, panelReady, terminalReady, terminalVerified,
+            var report = new { ok, stage, stages, checks, terminalEvents, lastWorkerExit, panelReady, terminalReady, terminalVerified,
                 workers = liveWorkers, tabs = tabs.Count,
                 authenticated = tabs.Values.Count(t => t.Worker?.Authenticated == true),
                 replacements = tabs.Values.Count(t => t.Replacement != null) };
@@ -50,6 +60,13 @@ internal sealed partial class PanelForm
             var (id, tab) = tabs.Single();
             var core = terminalView!.CoreWebView2;
             async Task<string> Script(string expression) => await core.ExecuteScriptAsync(expression);
+            Report("render-authenticated");
+            for (int i = 0; ; i++)
+            {
+                if (await Script("""Boolean(document.querySelector('.tab-state[data-state="live"]') && document.querySelector('.xterm-helper-textarea'))""") == "true") break;
+                Require(i < 299, "Authenticated terminal did not render");
+                await Task.Delay(100);
+            }
             Report("paste");
             await Script("""
                 (() => {const box = document.querySelector('.xterm-helper-textarea');
@@ -59,6 +76,15 @@ internal sealed partial class PanelForm
                 """);
             Require(await Script("document.getElementById('pasteDialog').open") == "true", "Multiline paste confirmation");
             await Script("document.getElementById('pasteCancel').click()");
+            await Script("""
+                (() => { const box = document.querySelector('.xterm-helper-textarea');
+                const d = new DataTransfer(); d.setData('text/plain','probe\n');
+                box.dispatchEvent(new ClipboardEvent('paste',{clipboardData:d,bubbles:true,cancelable:true})); })()
+                """);
+            Require(await Script("document.getElementById('pasteDialog').open") == "true", "Second paste awaited approval");
+            int beforePaste = terminalEvents.GetValueOrDefault("input-forwarded");
+            await Script("document.getElementById('pasteConfirm').click()");
+            await UntilTerminalAsync(() => terminalEvents.GetValueOrDefault("input-forwarded") > beforePaste, "Confirmed paste reached worker");
             Report("resume");
             string stale = tab.Worker!.InputId;
             TerminalPower(true);
@@ -94,6 +120,7 @@ internal sealed partial class PanelForm
             HidePanel();
             Require(!Visible && !remaining!.HasExited && !TerminalInteractive, "Hide retained SSH");
             await OpenPanelAsync(); await WaitForPanelAsync();
+            await UntilTerminalAsync(() => panelReady, "Reopened panel bootstrap");
             await EvaluateAsync("goView('terminal');true");
             await UntilTerminalAsync(() => TerminalInteractive, "Reauthenticated terminal workspace");
             Require(tab.Worker == remaining && !remaining!.HasExited, "Reopen retained the same SSH");

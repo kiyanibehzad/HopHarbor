@@ -81,14 +81,17 @@ internal sealed partial class PanelForm
                     if (!terminalSleeping && tab.Opening == null && tab.Replacement == null && tab.Worker is { Authenticated: true } worker
                         && Field(msg, "inputID") == worker.InputId && Field(msg, "data") is string bytes && bytes.Length <= 10924
                         && Convert.FromBase64String(bytes).Length is > 0 and <= 8192)
+                    {
                         worker.Send(new { action, data = bytes });
+                        CountTerminalEvent("input-forwarded");
+                    }
                     break;
                 case "resize" when Shape(msg, "action", "id", "cols", "rows"):
                     int cols = msg.GetProperty("cols").GetInt32(), rows = msg.GetProperty("rows").GetInt32();
                     if (cols is < 2 or > 512 || rows is < 2 or > 300) break;
                     tab.Cols = cols; tab.Rows = rows;
-                    tab.Worker?.Send(new { action, cols, rows });
-                    tab.Replacement?.Send(new { action, cols, rows });
+                    if (tab.Worker is { Authenticated: true } active)
+                        active.Send(new { action, cols, rows });
                     break;
                 case "close" or "disconnect" when Shape(msg, "action", "id"):
                     tab.Worker?.Stop();
@@ -145,7 +148,7 @@ internal sealed partial class PanelForm
             tab ??= new TerminalTab(session);
             tabs[id] = tab;
             tab.Session = session;
-            worker.Send(new { action = "resize", cols = tab.Cols, rows = tab.Rows });
+            CountTerminalEvent("worker-started");
             if (tab.Worker == null)
             {
                 tab.Worker = worker;
@@ -157,6 +160,7 @@ internal sealed partial class PanelForm
         }
         catch (Exception)
         {
+            CountTerminalEvent("worker-start-error");
             PostTerminal(new { type = tab?.Worker == null ? "error" : "notice", id = existing, message = "Unable to start SSH for this Session." });
         }
         finally { if (tab?.Opening == request) tab.Opening = null; }
@@ -189,8 +193,15 @@ internal sealed partial class PanelForm
                 using var doc = JsonDocument.Parse(line);
                 var ev = doc.RootElement;
                 string? type = Field(ev, "type");
-                if (type == "exit") { code = ev.GetProperty("code").GetInt32(); break; }
-                if (type == "error") break;
+                if (type == "stage" && terminalFixture && Field(ev, "name") is string stage
+                    && stage is "data-validated" or "route-validated" or "identity-validated" or "pins-read"
+                        or "identity-alias-matched" or "scope-ready" or "child-started" or "relay-stopped")
+                {
+                    CountTerminalEvent(stage);
+                    continue;
+                }
+                if (type == "exit") { code = ev.GetProperty("code").GetInt32(); CountTerminalEvent("ssh-exit"); break; }
+                if (type == "error") { CountTerminalEvent("worker-error"); break; }
                 if (type == "authenticated" && !worker.Authenticated)
                 {
                     if (tab.Replacement == worker)
@@ -203,13 +214,20 @@ internal sealed partial class PanelForm
                         Opened(id, tab, worker);
                     }
                     worker.Authenticated = true;
+                    worker.Send(new { action = "resize", cols = tab.Cols, rows = tab.Rows });
+                    CountTerminalEvent("authenticated");
                     PostTerminal(new { type = "authenticated", id });
                 }
                 else if (type == "output" && worker.Authenticated && tab.Worker == worker && Field(ev, "data") is string output)
+                {
                     await DeliverOutputAsync(id, output);
+                    CountTerminalEvent("output-ack");
+                }
             }
         }
-        catch (Exception) { }
+        catch (JsonException) { CountTerminalEvent("invalid-frame"); }
+        catch (TimeoutException) { CountTerminalEvent("ack-timeout"); }
+        catch (Exception) { CountTerminalEvent("pump-error"); }
         finally
         {
             if (tabs.GetValueOrDefault(id) == tab && tab.Replacement == worker)
@@ -226,7 +244,13 @@ internal sealed partial class PanelForm
                 else PostTerminal(new { type = "error", id, message = "SSH closed. Check the Session, verified host key and Firewall route." });
             }
             worker.Stop();
-            try { await worker.Stopped; } finally { liveWorkers--; }
+            try { await worker.Stopped; }
+            finally
+            {
+                liveWorkers--;
+                CountTerminalEvent("worker-reaped");
+                if (terminalFixture) lastWorkerExit = worker.ExitCode;
+            }
         }
     }
 }

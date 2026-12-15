@@ -29,8 +29,13 @@ PROXY_MARKERS = ('hop-entered', 'scope-selected', 'proxy-files-validated', 'prox
                  'proxy-stderr-isolated', 'proxy-stderr-redirected', 'proxy-attributes-ready', 'proxy-child-started',
                  'password-request', 'password-jump-id', 'password-supplied', 'passphrase-request',
                  'passphrase-supplied', 'proxy-child-exit-zero', 'proxy-child-exit-error')
-UI_STAGES = ('panel', 'saved-session', 'authenticate', 'paste', 'resume', 'duplicate', 'reconnect',
+UI_STAGES = ('panel', 'saved-session', 'authenticate', 'render-authenticated', 'paste', 'resume', 'duplicate', 'reconnect',
              'disconnect', 'connect', 'close-duplicate', 'hide-reopen', 'close-all', 'complete')
+
+WORKER_STAGES = ('data-validated', 'route-validated', 'identity-validated', 'pins-read', 'scope-ready',
+                 'child-started', 'relay-stopped', 'identity-alias-matched')
+UI_EVENTS = (*WORKER_STAGES, 'worker-started', 'worker-start-error', 'authenticated', 'output-ack',
+             'worker-error', 'ssh-exit', 'input-forwarded', 'invalid-frame', 'ack-timeout', 'pump-error', 'worker-reaped')
 
 
 def unpack(package, app, native):
@@ -92,7 +97,7 @@ def worker_event(line, authenticated):
         event = json.loads(line)
     except ValueError:
         event = None
-    if not isinstance(event, dict) or event.get('type') not in ('authenticated', 'output', 'error', 'exit'):
+    if not isinstance(event, dict) or event.get('type') not in ('stage', 'authenticated', 'output', 'error', 'exit'):
         phase = 'after authentication' if authenticated else 'before authentication'
         raise ValueError(f'Invalid worker event {phase} (bytes={len(line)})')
     return event
@@ -105,7 +110,7 @@ async def qualify(args, data, app, native, lifetime, cases):
     phrase, password = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     client_key = asyncssh.generate_private_key('ssh-rsa', key_size=2048)
     edge_key, jump_key = (asyncssh.generate_private_key('ssh-ed25519') for _ in range(2))
-    counters = {'accepted_input': 0, 'forbidden_input': 0, 'jump_password': 0, 'resize': 0}
+    counters = {'accepted_input': 0, 'forbidden_input': 0, 'jump_password': 0, 'resize': 0, 'initial_size': 0}
     for role in ('jump', 'edge'):
         for stage in ('tcp', 'auth', 'key_valid', 'password_attempt', 'forward', 'disconnected'):
             counters[f'{role}_{stage}'] = 0
@@ -117,7 +122,9 @@ async def qualify(args, data, app, native, lifetime, cases):
             self.channel = channel
             self.received = b''
 
-        def pty_requested(self, *unused):
+        def pty_requested(self, term_type, term_size, term_modes):
+            if term_size[:2] == (101, 33):
+                counters['initial_size'] += 1
             return True
 
         def terminal_size_changed(self, width, height, *unused):
@@ -277,15 +284,30 @@ async def qualify(args, data, app, native, lifetime, cases):
     native.ensure_private_directory(probe, exist_ok=False)
     failures = []
 
-    async def worker(ident, state, negative):
+    async def worker(ident, state, negative, desktop_launch=False):
+        # Same paths, hidden console, redirected streams and first resize frames as the .NET host.
+        data_arg = data.resolve(strict=True) if desktop_launch else data
         proc = await asyncio.create_subprocess_exec(str(app / 'runtime/python.exe'), '-B', str(app / 'windows_terminal.py'),
-            str(data), ident, '--loopback-only', stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            str(data_arg), ident, '--loopback-only', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if desktop_launch else subprocess.DEVNULL, cwd=app if desktop_launch else None,
+            creationflags=subprocess.CREATE_NO_WINDOW if desktop_launch else 0)
+        async def discard_stderr():
+            while await proc.stderr.read(8192):
+                pass
+        stderr_drain = asyncio.create_task(discard_stderr()) if desktop_launch else None
         async def send(action, **fields):
-            proc.stdin.write((json.dumps(dict(action=action, **fields)) + '\n').encode())
+            eol = '\r\n' if desktop_launch else '\n'
+            proc.stdin.write((json.dumps(dict(action=action, **fields)) + eol).encode())
             await proc.stdin.drain()
-        initial_resize = counters['resize']
+        def remote_size():
+            return counters['resize'] + (counters['initial_size'] if desktop_launch else 0)
+        initial_resize = remote_size()
         state.update(worker_started=True, authenticated=False, sent_probe=False)
         try:
+            if desktop_launch:
+                state['data_spelling_differs'] = data_arg != data
+                await send('resize', cols=80, rows=24)
+                await send('resize', cols=101, rows=33)
             await send('input', data=base64.b64encode(b'STALE\r').decode())
             auth = False
             received = bytearray()
@@ -297,6 +319,12 @@ async def qualify(args, data, app, native, lifetime, cases):
                     event = worker_event(line, auth)
                     state['phase'] = 'process-event'
                     state['event'] = event['type']
+                    if event['type'] == 'stage':
+                        assert event.get('name') in WORKER_STAGES
+                        state['worker_stage'] = event['name']
+                        if event['name'] == 'identity-alias-matched':
+                            state['identity_alias_matched'] = True
+                        continue
                     if event['type'] == 'authenticated':
                         assert not negative and not auth
                         auth = state['authenticated'] = True
@@ -305,12 +333,13 @@ async def qualify(args, data, app, native, lifetime, cases):
                         received.extend(base64.b64decode(event['data'], validate=True))
                         if b'FIXTURE-READY' in received and not sent:
                             sent = state['sent_probe'] = True
-                            await send('resize', cols=101, rows=33)
+                            if not desktop_launch:
+                                await send('resize', cols=101, rows=33)
                             await send('input', data=base64.b64encode(b'probe\r').decode())
                         if b'FIXTURE-RECEIVED' in received:
                             state['phase'] = 'remote-resize'
                             async with asyncio.timeout(5):
-                                while counters['resize'] == initial_resize:
+                                while remote_size() == initial_resize:
                                     await asyncio.sleep(.05)
                             return
                     elif event['type'] in ('error', 'exit'):
@@ -322,7 +351,13 @@ async def qualify(args, data, app, native, lifetime, cases):
         finally:
             proc.stdin.close()
             try:
-                await asyncio.wait_for(proc.communicate(), 10)
+                if stderr_drain is None:
+                    await asyncio.wait_for(proc.communicate(), 10)
+                else:
+                    async with asyncio.timeout(10):
+                        while await proc.stdout.read(8192):
+                            pass
+                        await proc.wait()
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
@@ -330,6 +365,8 @@ async def qualify(args, data, app, native, lifetime, cases):
                 raise
             finally:
                 state['worker_exit'] = proc.returncode
+                if stderr_drain is not None:
+                    await stderr_drain
 
     async def run_case(name, action, *, required=(), absent=(), required_stages=()):
         # Continue independent synthetic cases after failures, without emitting
@@ -401,7 +438,16 @@ async def qualify(args, data, app, native, lifetime, cases):
         native.atomic_write(data / 'ssh_config', original_config)
         expected_pins = pins_text
         native.atomic_write(data / 'known_hosts', expected_pins)
-    checks = ['ConPTY owns stdin, stdout and stderr with redirected worker pipes',
+    async def restored_route(state):
+        # An actual password-then-key login proves restoration before the UI starts.
+        state['config_restored'] = (data / 'ssh_config').read_text(encoding='utf-8') == original_config
+        state['pins_restored'] = (data / 'known_hosts').read_text(encoding='utf-8') == pins_text
+        assert state['config_restored'] and state['pins_restored']
+        await worker(edge_name, state, False, desktop_launch=True)
+    await run_case('restored-desktop-launch', restored_route,
+                   required=('jump_password', 'jump_forward', 'edge_key_valid', 'accepted_input'))
+    checks = ['Restored Firewall credentials and pins with hidden desktop launch and early resize',
+              'ConPTY owns stdin, stdout and stderr with redirected worker pipes',
               'Native ConPTY login with encrypted key', 'Password Firewall and independent route snapshot',
               'Rejected Firewall password and unpinned Firewall and destination', 'Pre-authentication input discarded',
               'Remote PTY resize and I/O', 'Existing forward kept the same open stream across tab teardown']
@@ -423,6 +469,11 @@ async def qualify(args, data, app, native, lifetime, cases):
                 # Only copy locally defined enums and counters into CI diagnostics.
                 if result.get('stage') in UI_STAGES:
                     state['ui_stage'] = result['stage']
+                state['ui_stages'] = [stage for stage in result.get('stages', []) if stage in UI_STAGES]
+                events = result.get('terminalEvents', {})
+                state['ui_events'] = {k: events[k] for k in UI_EVENTS if type(events.get(k)) is int}
+                if type(result.get('lastWorkerExit')) is int:
+                    state['worker_exit'] = result['lastWorkerExit']
                 for key in ('workers', 'tabs', 'authenticated', 'replacements'):
                     if type(result.get(key)) is int:
                         state[key] = result[key]
@@ -431,10 +482,14 @@ async def qualify(args, data, app, native, lifetime, cases):
                         state[key] = result[key]
         if ui.returncode or not file.is_file() or result.get('ok') is not True:
             raise RuntimeError('WebView2 qualification failed')
+        events = state['ui_events']
+        assert events.get('worker-started', 0) >= 4 and events.get('worker-reaped') == events['worker-started']
+        assert events.get('authenticated', 0) >= 4 and events.get('output-ack', 0) > 0
+        assert result['workers'] == result['tabs'] == 0
         checks.extend(result['checks'])
 
     if not args.worker_only:
-        await run_case('webview2', webview)
+        await run_case('webview2', webview, required=('jump_password', 'jump_forward', 'edge_key_valid', 'accepted_input'))
     if failures:
         raise RuntimeError('Native qualification failed in ' + ', '.join(failures))
     assert counters['forbidden_input'] == 0
