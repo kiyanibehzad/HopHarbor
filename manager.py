@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import signal
 import socket
 import subprocess
@@ -31,12 +32,13 @@ else:
 
 from log_policy import EventLog, LogMaintenance, install_service_streams
 from wake_monitor import WakeMonitor
-from session_tools import SessionTools
+from session_tools import (SessionTools, EndpointFailure, EndpointProofError,
+                           classify_endpoint_failure, ENDPOINT_FAILURE_MESSAGES)
 from configuration_portability import ConfigurationTools, normalize_color
 from release_check import ReleaseChecker
 
-VERSION = '1.4.3'
-BUILD = 16
+VERSION = '1.4.4'
+BUILD = 17
 MAC_VERSION = VERSION
 MAC_BUILD = BUILD
 ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
@@ -307,6 +309,18 @@ class Child:
             with self.manager.lock:
                 if generation != self.generation:
                     continue
+                if hasattr(self, 'endpoint_proof_failure'):
+                    failure = classify_endpoint_failure(line, self.endpoint_proof_through_firewall)
+                    # Keep the first useful reason; later generic close/timeout
+                    # lines must not overwrite the actual firewall/key failure.
+                    if failure and self.endpoint_proof_failure is None:
+                        self.endpoint_proof_failure = failure
+                        self.error = ENDPOINT_FAILURE_MESSAGES[failure]
+                        self.error_time = time.monotonic()
+                        self.manager.log('error', self.label + ': ' + self.error, self.tunnel_id)
+                    if failure in (EndpointFailure.HOST_KEY, EndpointFailure.AUTHENTICATION):
+                        self.blocked = True
+                    continue
                 if not request_error:
                     self.error = line
                     self.error_time = time.monotonic()
@@ -316,6 +330,8 @@ class Child:
                         self.blocked = True
                 self.manager.log('error', self.label + ': ' + line, self.tunnel_id)
         proc.stdout.close()
+        if hasattr(self, 'endpoint_proof_log_complete'):
+            self.endpoint_proof_log_complete.set()
 
     def tick(self):
         with self.manager.lock:
@@ -333,7 +349,10 @@ class Child:
             self.failures = self.failures + 1 if t - self.last_start < 60 else 1
             delay = min(60, 5 * (2 ** min(self.failures - 1, 4)))
             if self.server_id and t < self.recovery_until:
-                delay = 1
+                # Preserve fast initial wake recovery, then back off on repeated
+                # failures so a prolonged outage does not retry every SSH pool
+                # and its jump chain once a second for the entire 90s window.
+                delay = min(8, 2 ** min(max(self.failures - 2, 0), 3))
             self.next_start = t + delay
             if code and not self.error:
                 self.error = 'Process exited with code %s.' % code
@@ -463,6 +482,7 @@ class Manager(SessionTools, ConfigurationTools):
         self.front_probe_lock = threading.Lock()
         self.front_probes = {}
         self.halt = threading.Event()
+        self.watch_requested = threading.Event()
         self.wake_monitor = WakeMonitor()
         self.wake_recovery = None
         self.child_env = dict(os.environ)
@@ -727,25 +747,33 @@ class Manager(SessionTools, ConfigurationTools):
                 known.touch(mode=0o600)
         elif sys.platform == 'win32':
             windows_support().validate_private_file(known)
+        p = self.data / 'ssh_config'
+        write_private_text(p, self.ssh_config_text(known))
+
+    def ssh_config_text(self, known, hop_config=None, isolated_auth=False):
+        """Render the same trust and authentication settings for forwarding and terminal SSH."""
+        config_path = ssh_path if hop_config is None else lambda path: quote(str(path).replace('%', '%%'))
         lines = ['Host *', '  BatchMode no', '  NumberOfPasswordPrompts 1', '  StrictHostKeyChecking yes',
-                 '  UpdateHostKeys no', '  UserKnownHostsFile ' + ssh_path(known),
+                 '  UpdateHostKeys no', '  UserKnownHostsFile ' + config_path(known),
                  '  GlobalKnownHostsFile ' + ('NUL' if sys.platform == 'win32' else '/dev/null'),
                  '  ControlMaster no', '  ControlPath none',
                  '  ConnectTimeout 12', '  ConnectionAttempts 1',
                  '  TCPKeepAlive yes', '  ExitOnForwardFailure yes',
                  '  RequestTTY no', '  Compression no', '  ForwardAgent no',
-                 '  GSSAPIAuthentication no', '  AddKeysToAgent yes',
+                 '  GSSAPIAuthentication no', '  AddKeysToAgent ' + ('no' if isolated_auth else 'yes'),
                  '  LogLevel ERROR', '']
         if sys.platform == 'darwin':
             # Apple's option is rejected by stock OpenSSH on Linux.
-            lines.insert(-2, '  UseKeychain yes')
+            lines.insert(-2, '  UseKeychain ' + ('no' if isolated_auth else 'yes'))
+        if isolated_auth:
+            lines.insert(-2, '  IdentityAgent none')
         for s in self.config['servers']:
             lines += ['Host pm_' + s['id'], '  HostName ' + s['host'],
                       '  User ' + s['username'], '  Port ' + str(s['port']),
                       '  ServerAliveInterval ' + str(s.get('keepalive_interval', 30)),
                       '  ServerAliveCountMax ' + str(s.get('keepalive_count', 3))]
             if s.get('identity_file'):
-                lines += ['  IdentityFile ' + ssh_path(s['identity_file']), '  IdentitiesOnly yes']
+                lines += ['  IdentityFile ' + config_path(s['identity_file']), '  IdentitiesOnly yes']
             mode = s.get('auth_mode', 'agent')
             lines += ['  PubkeyAuthentication ' + ('no' if mode == 'password' else 'yes'),
                       '  PasswordAuthentication ' + ('yes' if mode in ('password', 'key_password') else 'no'),
@@ -753,14 +781,18 @@ class Manager(SessionTools, ConfigurationTools):
             if s.get('jump_id'):
                 if sys.platform == 'win32':
                     command = 'HopHarborHelper.exe hop'
+                elif hop_config is not None:
+                    args = ['/usr/bin/python3', str(self.app / 'ssh_hop.py'), '--data-dir',
+                            str(self.data), '--app-dir', str(self.app), '--ssh-config', str(hop_config)]
+                    # OpenSSH substitutes percent tokens before invoking the shell.
+                    command = shlex.join(value.replace('%', '%%') for value in args)
                 else:
                     command = '/usr/bin/python3 ' + quote(str(self.app / 'ssh_hop.py'))
                     command += ' --data-dir ' + quote(str(self.data)) + ' --app-dir ' + quote(str(self.app))
                 command += ' --server ' + s['jump_id'] + ' --host %h --port %p'
                 lines += ['  ProxyCommand ' + command]
             lines.append('')
-        p = self.data / 'ssh_config'
-        write_private_text(p, '\n'.join(lines))
+        return '\n'.join(lines)
 
     def tunnel(self, tunnel_id):
         for t in self.config['tunnels']:
@@ -828,6 +860,7 @@ class Manager(SessionTools, ConfigurationTools):
             for c in children:
                 c.spawn()
             # Public listener is started only after at least one SSH session is ready.
+            self.request_watch(self.runtime[tunnel_id])
             self.log('info', 'Connection requested: ' + t['name'], tunnel_id)
 
     def stop(self, tunnel_id):
@@ -857,6 +890,11 @@ class Manager(SessionTools, ConfigurationTools):
                 raise KeyError('Action not found.')
             own = [t for t in self.config['tunnels'] if t['server_id'] == server_id]
             if not own:
+                transport = getattr(self, 'session_runtime', {}).get(server_id)
+                active = transport is not None and not transport.get('stopping') and not transport.get('bulk_pending')
+                if action == 'reconnect' and not active:
+                    return {'ok': True, 'server_id': server_id, 'action': action, 'results': [],
+                            'summary': {'requested': 0, 'succeeded': 0, 'failed': 0}}
                 if action in ('disconnect', 'reconnect'):
                     self.stop_session_transport(server_id)
                 if action in ('connect', 'reconnect'):
@@ -867,6 +905,10 @@ class Manager(SessionTools, ConfigurationTools):
             self.stop_session_transport(server_id)
             results = []
             for tunnel in own:
+                if action == 'reconnect':
+                    active = self.runtime.get(tunnel['id'])
+                    if active is None or active.get('stopping') or active.get('bulk_pending'):
+                        continue
                 result = {'tunnel_id': tunnel['id'], 'name': tunnel['name'], 'ok': True}
                 try:
                     if action in ('disconnect', 'reconnect'):
@@ -928,8 +970,8 @@ class Manager(SessionTools, ConfigurationTools):
     def recover_after_wake(self):
         """Rebuild stale transports once per confirmed kernel wake, on the same ports."""
         with self.lock:
-            active = [r for r in self.runtime.values() if not r.get('stopping')]
-            sessions = [r for r in getattr(self, 'session_runtime', {}).values() if not r.get('stopping')]
+            active = [r for r in self.runtime.values() if not r.get('stopping') and not r.get('bulk_pending')]
+            sessions = [r for r in getattr(self, 'session_runtime', {}).values() if not r.get('stopping') and not r.get('bulk_pending')]
             proofs = list(getattr(self, 'proof_runtime', {}).values())
             if not active and not sessions and not proofs:
                 return
@@ -944,12 +986,14 @@ class Manager(SessionTools, ConfigurationTools):
             self.wake_recovery = {'started': started, 'until': started + 90,
                                   'pending': set(), 'restored': set()}
             for tid, r in self.runtime.items():
-                if not r.get('stopping'):
+                if not r.get('stopping') and not r.get('bulk_pending'):
                     r.update(status='starting', healthy=0, last_test=None)
+                    if r.get('gost'):
+                        r['gost'].ready = False  # The retained frontend must prove readiness again.
                     if any(not c.blocked for c in r['ssh']):
                         self.wake_recovery['pending'].add(tid)
             for sid, record in getattr(self, 'session_runtime', {}).items():
-                if not record.get('stopping') and not record['child'].blocked:
+                if not record.get('stopping') and not record.get('bulk_pending') and not record['child'].blocked:
                     record['status'] = 'connecting'
                     self.wake_recovery['pending'].add('session-' + sid)
             errors = Child.stop_many(children)
@@ -962,11 +1006,48 @@ class Manager(SessionTools, ConfigurationTools):
             for c, error in errors:
                 self.log('error', 'Could not refresh SSH connection: ' + str(error), c.tunnel_id)
 
+    def request_watch(self, record):
+        # Starts publish their runtime under self.lock. Coalesce concurrent requests
+        # into a single pass and bound fast polling if authentication stalls.
+        record['startup_until'] = time.monotonic() + 15
+        self.watch_requested.set()
+
     def watch_interval(self):
-        recovery = getattr(self, 'wake_recovery', None)
-        if recovery and recovery['pending'] and time.monotonic() < recovery['until']:
-            return .5
-        return 3
+        with self.lock:
+            now = time.monotonic()
+            recovery = getattr(self, 'wake_recovery', None)
+            if recovery and recovery['pending'] and now < recovery['until']:
+                return .5
+            for records in (self.runtime, getattr(self, 'session_runtime', {})):
+                for record in records.values():
+                    if (now < record.get('startup_until', 0)
+                            and record.get('status') in ('starting', 'connecting', 'degraded')
+                            and not record.get('stopping') and not record.get('bulk_pending')):
+                        return .5
+            return 3
+
+    def wait_for_watch(self, timeout):
+        self.watch_requested.wait(timeout)
+        # Clear before taking the runtime lock. A start racing this clear is
+        # either visible in this pass or leaves the event set for the next.
+        self.watch_requested.clear()
+        return self.halt.is_set()
+
+    @staticmethod
+    def listener_ready(child, probe, port, local_forward):
+        # Never cache process liveness. Child clears ready on every spawn/exit.
+        if not child.proc or child.proc.poll() is not None:
+            child.ready = False
+            return False
+        now = time.monotonic()
+        if getattr(child, 'ready', False) and now < getattr(child, 'probe_after', 0):
+            return True
+        child.ready = probe(port)
+        if child.ready:
+            # A probe on either side of -L can reach the remote target. Keep
+            # checks infrequent but bounded even if a live child loses its socket.
+            child.probe_after = now + (60 if local_forward else 15)
+        return child.ready
 
     def record_wake_progress(self, tid, r):
         recovery = getattr(self, 'wake_recovery', None)
@@ -979,10 +1060,12 @@ class Manager(SessionTools, ConfigurationTools):
                      (time.monotonic() - recovery['started']), tid)
 
     def watch(self):
-        while not self.halt.wait(self.watch_interval()):
+        while not self.wait_for_watch(self.watch_interval()):
             if hasattr(self, 'release_checker') and getattr(self, 'allow_release_network', True):
                 self.release_checker.check()
             with self.lock:
+                if self.halt.is_set():
+                    return
                 self.stop_endpoint_proofs(only_closing=True)
                 if self.wake_monitor.resumed():
                     self.recover_after_wake()
@@ -993,13 +1076,22 @@ class Manager(SessionTools, ConfigurationTools):
                     except Exception:
                         self.log('warning', 'Local diagnostic cleanup could not finish; it will retry.')
                 rank = {s['id']: i for i, s in enumerate(self.ordered_servers())}
-                owners = {t['id']: t['server_id'] for t in self.config['tunnels']}
+                tunnels = {t['id']: t for t in self.config['tunnels']}
                 tasks = [(False, tid, r) for tid, r in list(self.runtime.items())]
                 tasks += [(True, sid, r) for sid, r in list(getattr(self, 'session_runtime', {}).items())]
-                for standalone, tid, r in sorted(tasks, key=lambda task: rank.get(task[1] if task[0] else owners.get(task[1]), 0)):
+                def priority(task):
+                    standalone, ident, _record = task
+                    owner = ident if standalone else tunnels.get(ident, {}).get('server_id')
+                    return rank.get(owner, 0)
+
+                for standalone, tid, r in sorted(tasks, key=priority):
                     if standalone:
-                        self.tick_session_transports(tid)
-                        self.record_wake_progress('session-' + tid, r)
+                        try:
+                            self.tick_session_transports(tid)
+                            self.record_wake_progress('session-' + tid, r)
+                        except Exception as error:
+                            r['status'] = 'error'
+                            self.log('error', 'Session transport monitor error: ' + str(error), 'session-' + tid)
                         continue
                     if r.get('bulk_pending'):
                         continue
@@ -1017,10 +1109,10 @@ class Manager(SessionTools, ConfigurationTools):
                         r['status'] = 'error'
                         continue
                     healthy = 0
+                    tunnel = tunnels.get(tid, {})
+                    local_forward = tunnel.get('kind') == 'local'
                     for c, p in zip(r['ssh'], r['ports']):
-                        ready = bool(c.proc and c.proc.poll() is None and port_open(p))
-                        c.ready = ready
-                        if ready:
+                        if self.listener_ready(c, port_open, p, local_forward):
                             c.recovery_until = 0
                             c.failures = 0
                             healthy += 1
@@ -1035,7 +1127,7 @@ class Manager(SessionTools, ConfigurationTools):
                             self.log('error', 'Proxy process error: ' + str(e), tid)
                             r['status'] = 'error'
                             continue
-                        front = r['gost'].proc and r['gost'].proc.poll() is None and self.front_probe(self.tunnel(tid)['local_port'])
+                        front = self.listener_ready(r['gost'], self.front_probe, tunnel['local_port'], local_forward)
                         r['status'] = ('connected' if healthy == len(r['ssh']) else 'degraded') if front else 'starting'
                     else:
                         r['status'] = 'error' if blocked else 'starting'
@@ -1126,6 +1218,82 @@ class Manager(SessionTools, ConfigurationTools):
                                 'default_identity_file': self.config.get('default_identity_file', '')},
                     'migration': self.config.get('migration', {})}
 
+    def save_verified_endpoint(self, ident, data):
+        """Commit the verified address and reconnect exactly the confirmed active set."""
+        with self.lock:
+            previous = self.config
+            current = json.loads(json.dumps(previous))
+            record = next(s for s in current['servers'] if s['id'] == ident)
+            permitted = {'host', 'port', 'name', 'color'}
+            for key in permitted:
+                if key in data:
+                    record[key] = data[key]
+            # Proof authenticates using the saved SSH settings. Reject combinations
+            # of credentials/routing edits with this endpoint operation.
+            for key in ('username', 'identity_file', 'jump_id', 'auth_mode',
+                        'keepalive_interval', 'keepalive_count'):
+                if key in data and data[key] != record.get(key):
+                    raise ValueError('Change the endpoint separately from SSH authentication, Firewall and keepalive settings.')
+            if any(data.get(key) for key in ('host_key', 'password', 'key_passphrase')):
+                raise ValueError('Change the endpoint separately from authentication and manual trust settings.')
+            self.validate_all(current)
+            pin = self.verified_pin(ident, record, data.get('trust_ticket'))
+            proof = self.trust_proofs[ident]
+            tasks = self.endpoint_tasks(ident)
+            if proof['tasks'] != self.endpoint_task_snapshot(tasks):
+                raise ValueError('Dependent connections changed since verification. Save again to review the current connections.')
+            if tasks and data.get('confirm_reconnect') is not True:
+                raise ValueError('Confirm disconnecting and reconnecting the affected connections before saving.')
+            self.trust_proofs.pop(ident)
+            known = self.data / 'known_hosts'
+            old_known = known.read_text()
+            original_ssh = (self.data / 'ssh_config').read_text()
+            stopped = []
+
+            def restore_connections(items):
+                failures = []
+                for kind, item, _, name, _ in items:
+                    try:
+                        (self.start if kind == 'tunnel' else self.start_session_transport)(item)
+                    except Exception as error:
+                        failures.append(name + ': ' + str(error))
+                return failures
+
+            try:
+                for task in reversed(tasks):
+                    kind, item, _, name, _ = task
+                    (self.stop if kind == 'tunnel' else self.stop_session_transport)(item)
+                    stopped.insert(0, task)
+            except Exception as error:
+                failures = restore_connections(stopped)
+                raise ValueError('The endpoint was not changed because a dependent connection could not stop. '
+                                 'Reconnect any stopped connection using its original settings. ' + str(error) +
+                                 (' Recovery errors: ' + '; '.join(failures) if failures else ''))
+            try:
+                # Append only the key that the new SSH transport proved.
+                if pin.strip() not in old_known.splitlines():
+                    self.write_private(known, old_known + ('\n' if old_known and not old_known.endswith('\n') else '') + pin)
+                self.config = current
+                self.write_ssh_config()
+                self.save()
+            except Exception as error:
+                self.config = previous
+                try:
+                    self.write_private(known, old_known)
+                    self.write_private(self.data / 'ssh_config', original_ssh)
+                    self.save()
+                except Exception:
+                    raise ValueError('Could not save or restore the original endpoint files. Connections remain stopped. '
+                                     'Check storage and configuration before reconnecting.')
+                failures = restore_connections(stopped)
+                raise ValueError('Could not save the verified endpoint. Original settings were restored. '
+                                 'Check connection status and reconnect any stopped connection. ' + str(error) +
+                                 (' Recovery errors: ' + '; '.join(failures) if failures else ''))
+            failures = restore_connections(stopped)
+            return {'ok': True, 'id': ident, 'reconnect_requested': len(stopped),
+                    'reconnect_targets': [{'kind': kind, 'id': item, 'name': name} for kind, item, _, name, _ in stopped],
+                    'reconnect_errors': failures}
+
     def mutate(self, collection, ident, data, delete=False):
         with self.lock:
             current = json.loads(json.dumps(self.config))
@@ -1133,6 +1301,8 @@ class Manager(SessionTools, ConfigurationTools):
             existing = next((x for x in items if x['id'] == ident), None) if ident else None
             if ident and not existing:
                 raise KeyError('Item not found.')
+            if collection == 'servers' and existing and not delete and data.get('trust_ticket'):
+                return self.save_verified_endpoint(ident, data)
             # Color-only metadata updates are safe while this Session is in use.
             # Preserve order, SSH configuration, credentials and owned processes.
             if collection == 'servers' and existing and not delete and set(data) == {'color'}:
@@ -1201,13 +1371,11 @@ class Manager(SessionTools, ConfigurationTools):
                     raise ValueError('Invalid host public key.')
                 host = record['host'] if record['port'] == 22 else '[%s]:%s' % (record['host'], record['port'])
                 pin = host + ' ' + key[0] + ' ' + key[1] + '\n'
-            if collection == 'servers' and not delete and data.get('trust_ticket'):
-                if pin:
-                    raise ValueError('Choose either a verified endpoint or a manually trusted key.')
-                pin = self.verified_pin(ident, record, data['trust_ticket'])
+                if existing and (record['host'], record['port']) != (existing['host'], existing['port']):
+                    self.check_destination_trust(record, [' '.join(key[:2])])
             if (collection == 'servers' and not delete and existing
                     and (record['host'], record['port']) != (existing['host'], existing['port'])
-                    and self.trusted_keys(existing) and not pin):
+                    and not pin):
                 raise ValueError('Verify the new endpoint with the previously trusted key, or enter a manually trusted host key before saving. The original endpoint is unchanged.')
             if credentials:
                 self.keychain('put', dict(credentials, server_id=record['id']))
@@ -1227,6 +1395,7 @@ class Manager(SessionTools, ConfigurationTools):
 
     def shutdown(self):
         self.halt.set()
+        self.watch_requested.set()
         errors = []
         for cleanup in (self.stop_endpoint_proofs,
                         lambda: self.stop_session_transports(list(getattr(self, 'session_runtime', {})))):
@@ -1295,7 +1464,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
             raise ValueError('The request content type must be JSON.')
         n = int(self.headers.get('Content-Length', 0))
-        limit = 262144 if urllib.parse.urlsplit(self.path).path == '/api/config/preview' else 65536
+        path = urllib.parse.urlsplit(self.path).path
+        limit = 1572864 if path == '/api/config/preview-openssh' else 262144 if path == '/api/config/preview' else 65536
         if not 0 <= n <= limit:
             raise ValueError('The request is too large.')
         def unique_fields(pairs):
@@ -1322,8 +1492,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if self.auth() else self.reply(401, {'error': 'Panel authentication is required. Reopen the app.'})
         if path == '/api/state':
             return self.reply(200, self.manager.state()) if self.auth() else self.reply(401, {'error': 'Panel authentication is required. Reopen the app.'})
-        if path == '/api/config/export':
-            return self.reply(200, self.manager.export_configuration()) if self.auth() else self.reply(401, {'error': 'Panel authentication is required.'})
+        if path in ('/api/config/export', '/api/config/export-openssh'):
+            if not self.auth():
+                return self.reply(401, {'error': 'Panel authentication is required.'})
+            return self.reply(200, self.manager.export_openssh() if path.endswith('-openssh') else self.manager.export_configuration())
         if path.startswith('/api/'):
             return self.reply(404, {'error': 'Endpoint not found.'})
         if path not in ('/', '/index.html', '/app.js'):
@@ -1360,6 +1532,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, self.manager.release_checker.snapshot())
             if parts == ['api', 'config', 'preview'] and self.command == 'POST':
                 return self.reply(200, self.manager.preview_import(data))
+            if parts == ['api', 'config', 'preview-openssh'] and self.command == 'POST':
+                return self.reply(200, self.manager.preview_import(data.get('text'), openssh=True))
             if parts == ['api', 'config', 'apply'] and self.command == 'POST':
                 return self.reply(200, self.manager.apply_import(data.get('ticket')))
             if parts == ['api', 'config', 'undo'] and self.command == 'POST':
@@ -1390,6 +1564,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(404, {'error': 'Endpoint not found.'})
         except KeyError as e:
             return self.reply(404, {'error': str(e).strip("'")})
+        except EndpointProofError as e:
+            return self.reply(400, {'error': str(e), 'reason': e.reason})
         except (ValueError, json.JSONDecodeError) as e:
             return self.reply(400, {'error': str(e)})
         except subprocess.TimeoutExpired:

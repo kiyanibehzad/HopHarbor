@@ -244,7 +244,7 @@ def main():
             subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library',
                 '-D', 'HOPHARBOR_PANEL_TESTING', '-O', '-framework', 'AppKit',
                 '-framework', 'WebKit', str(ROOT / 'packaging/PanelRecovery.swift'),
-                str(ROOT / 'packaging/main.swift'), str(ROOT / 'tests/macos_panel_auth_smoke.swift'),
+                str(ROOT / 'packaging/TerminalWindow.swift'), str(ROOT / 'packaging/main.swift'), str(ROOT / 'tests/macos_panel_auth_smoke.swift'),
                 '-o', str(executable)], check=True, timeout=120)
             subprocess.run(['codesign', '--force', '--sign', '-', '--identifier',
                             info['CFBundleIdentifier'], str(app)], check=True,

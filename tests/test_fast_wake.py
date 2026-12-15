@@ -105,10 +105,10 @@ class FastWakeTests(unittest.TestCase):
                 'status': 'connected', 'healthy': len(children),
                 'last_test': {'ok': True}, 'stopping': stopping}
 
-    def watch_once(self, port_ready=True):
-        self.manager.halt = SimpleNamespace(wait=mock.Mock(side_effect=[False, True]))
+    def watch_once(self, port_ready=True, front_ready=True):
+        self.manager.wait_for_watch = mock.Mock(side_effect=[False, True])
         with mock.patch.object(self.manager, 'maintain_local_files'), \
-                mock.patch.object(self.manager, 'front_probe', return_value=True), \
+                mock.patch.object(self.manager, 'front_probe', return_value=front_ready), \
                 mock.patch.object(pm, 'port_open', return_value=port_ready):
             self.manager.watch()
 
@@ -252,10 +252,30 @@ class FastWakeTests(unittest.TestCase):
         self.assertEqual((child.failures, child.next_start, child.recovery_until), (0, 0, 215))
         self.assertIs(current['gost'].proc, front)
 
+    def test_wake_does_not_interrupt_records_owned_by_pending_bulk_operation(self):
+        queued=self.child()
+        current=self.runtime([queued])
+        current['bulk_pending']='synthetic-queued-operation'
+        active=self.child()
+        other=self.runtime([active])
+        session_child=self.child()
+        session={'child':session_child,'status':'connected','bulk_pending':'synthetic-session-operation'}
+        self.manager.runtime={'queued':current,'active':other}
+        self.manager.session_runtime={'iran':session}
+        self.manager.recover_after_wake()
+        self.assertEqual(current['status'],'connected')
+        self.assertEqual(current['healthy'],1)
+        self.assertEqual(session['status'],'connected')
+        self.assertIsNotNone(queued.proc)
+        self.assertIsNotNone(session_child.proc)
+        self.assertIsNone(active.proc)
+        self.assertEqual(self.manager.wake_recovery['pending'],{'active'})
+
     def test_network_failure_retries_in_one_second_only_during_recovery_grace(self):
         child = self.child()
         child.spawn = mock.Mock()
         child.recovery_until = 120
+        child.failures = 0
         child.proc.returncode = 255
         child.tick()
         self.assertEqual(child.next_start, 101)
@@ -272,6 +292,24 @@ class FastWakeTests(unittest.TestCase):
         child.tick()
         self.assertEqual(child.next_start, 185)  # Ordinary exponential backoff.
         child.spawn.assert_not_called()
+
+    def test_repeated_fast_wake_failures_back_off_with_initial_speed_preserved(self):
+        delays=[]
+        for previous_failures in range(8):
+            child=self.child()
+            child.failures=previous_failures
+            child.recovery_until=190
+            child.proc.returncode=255
+            child.tick()
+            delays.append(child.next_start-self.clock.value)
+        self.assertEqual(delays,[1,1,2,4,8,8,8,8])
+        # A 90-second instantaneous failure simulation has a bounded retry count.
+        elapsed=0
+        attempts=0
+        while elapsed<90:
+            elapsed+=min(8,2**min(max(attempts-1,0),3))
+            attempts+=1
+        self.assertLessEqual(attempts,16)
 
     def test_credential_failure_is_never_retried_even_inside_fast_window(self):
         child = self.child(blocked=True)
@@ -304,7 +342,7 @@ class FastWakeTests(unittest.TestCase):
         self.assertEqual((child.recovery_until, child.failures), (0, 0))
         self.assertEqual(current['status'], 'connected')
         self.assertIsNone(self.manager.wake_recovery)
-        self.assertEqual(self.manager.halt.wait.call_args_list, [mock.call(.5), mock.call(3)])
+        self.assertEqual(self.manager.wait_for_watch.call_args_list, [mock.call(.5), mock.call(3)])
         restored = [event for event in self.manager.logs if event['message'].startswith('SSH connections restored')]
         self.assertEqual(len(restored), 1)
 
@@ -351,6 +389,124 @@ class FastWakeTests(unittest.TestCase):
         self.manager.wake_recovery = {'until': 190, 'pending': {'socks_uk'}}
         self.assertEqual(self.manager.watch_interval(), .5)
         self.clock.value = 190
+        self.assertEqual(self.manager.watch_interval(), 3)
+
+    def test_manual_forward_and_standalone_start_request_one_immediate_bounded_watch(self):
+        with mock.patch.object(pm, 'port_open', return_value=False), \
+                mock.patch.object(pm, 'reserve_port', return_value=29000), \
+                mock.patch.object(pm.Child, 'spawn'):
+            self.manager.start('socks_uk')
+            self.assertTrue(self.manager.watch_requested.is_set())
+            self.assertFalse(self.manager.wait_for_watch(0))
+            self.assertFalse(self.manager.watch_requested.is_set())
+            self.assertEqual(self.manager.watch_interval(), .5)
+            self.manager.runtime['socks_uk']['status'] = 'connected'
+            self.assertEqual(self.manager.watch_interval(), 3)
+            with self.manager.lock:
+                self.manager.start_session_transport('iran')
+            self.addCleanup(self.manager.stop_session_transport, 'iran')
+            self.assertTrue(self.manager.watch_requested.is_set())
+            self.assertEqual(self.manager.watch_interval(), .5)
+            self.clock.value += 15
+            self.assertEqual(self.manager.watch_interval(), 3)
+
+    def test_shutdown_interrupts_monitor_without_restarting_a_child(self):
+        self.manager.service_lock = None
+        self.manager.shutdown()
+        self.assertTrue(self.manager.watch_requested.is_set())
+        self.manager.watch()
+        self.manager.wake_monitor.resumed.assert_not_called()
+
+    def test_steady_state_probes_are_throttled_without_skipping_process_checks(self):
+        # Two minutes of 3s ticks. One check per minute on each side of -L.
+        self.manager.config['tunnels'] = []
+        for i, kind in enumerate(['local'] * 6 + ['http', 'http', 'socks', 'socks']):
+            tid = 'forward' + str(i)
+            self.manager.config['tunnels'].append(dict(id=tid, server_id='uk', kind=kind, local_port=27000+i))
+            children = [self.child() for _ in range(2 if kind == 'socks' else 1)]
+            for child in children:
+                child.ready = False
+                child.tick = mock.Mock()
+            self.manager.runtime[tid] = self.runtime(children)
+        self.manager.next_maintenance = 1000
+
+        def wait(interval):
+            self.assertEqual(interval, 3)
+            self.clock.value += interval
+            return self.clock.value > 220
+
+        self.manager.wait_for_watch = wait
+        with mock.patch.object(pm, 'port_open', return_value=True) as backend, \
+                mock.patch.object(self.manager, 'front_probe', return_value=True) as frontend:
+            self.manager.watch()
+        self.assertEqual(backend.call_count, 6 * 2 + 6 * 8)
+        self.assertEqual(frontend.call_count, 6 * 2 + 4 * 8)
+        for record in self.manager.runtime.values():
+            self.assertEqual(record['status'], 'connected')
+            for child in record['ssh'] + [record['gost']]:
+                self.assertEqual(child.tick.call_count, 40)
+
+    def test_failed_health_check_retries_and_cached_readiness_cannot_hide_exit(self):
+        child = self.child()
+        child.ready = False
+        record = self.runtime([child])
+        self.manager.runtime = {'socks_uk': record}
+        self.watch_once()
+        self.clock.value += 15
+        self.watch_once(port_ready=False)
+        self.assertFalse(child.ready)
+        self.assertEqual(record['healthy'], 0)
+        self.watch_once()
+        self.assertTrue(child.ready)
+        child.proc.returncode = 255
+        self.watch_once()
+        self.assertIsNone(child.proc)
+        self.assertFalse(child.ready)
+        self.assertEqual(record['healthy'], 0)
+        self.assertIsNone(record['last_test'])
+
+    def test_live_local_forward_losing_listener_is_detected_at_next_bounded_probe(self):
+        self.manager.config['tunnels'][0]['kind'] = 'local'
+        child = self.child()
+        record = self.runtime([child])
+        self.manager.runtime = {'socks_uk': record}
+        self.watch_once()
+        self.clock.value += 59
+        self.watch_once(port_ready=False, front_ready=False)
+        self.assertEqual(record['status'], 'connected')
+        self.clock.value += 1
+        self.watch_once(front_ready=False)
+        self.assertEqual(record['status'], 'starting')
+        self.watch_once()
+        self.assertEqual(record['status'], 'connected')
+        self.clock.value += 60
+        self.watch_once(port_ready=False)
+        self.assertEqual(record['healthy'], 0)
+        self.assertIsNone(child.proc.poll())
+
+    def test_local_forward_rechecks_retained_frontend_on_wake_and_on_exit(self):
+        self.manager.config['tunnels'][0]['kind'] = 'local'
+        child = self.child()
+        record = self.runtime([child])
+        self.manager.runtime = {'socks_uk': record}
+        self.watch_once()
+        self.assertTrue(record['gost'].ready)
+        record['gost'].proc.poll.return_value = 1
+        self.watch_once()
+        self.assertFalse(record['gost'].ready)
+        self.assertEqual(record['status'], 'starting')
+        record['gost'].proc.poll.return_value = None
+        self.watch_once()
+        self.assertTrue(record['gost'].ready)
+        self.manager.recover_after_wake()
+        self.assertFalse(record['gost'].ready)
+        self.assertFalse(child.ready)
+        child.proc = self.child().proc
+        self.watch_once(front_ready=False)
+        self.assertEqual(record['status'], 'starting')
+        self.assertEqual(self.manager.watch_interval(), .5)
+        self.watch_once()
+        self.assertEqual(record['status'], 'connected')
         self.assertEqual(self.manager.watch_interval(), 3)
 
     def test_recovered_loopback_pool_nodes_are_not_quarantined_for_ten_seconds(self):

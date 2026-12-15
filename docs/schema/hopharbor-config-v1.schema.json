@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HopHarbor portable configuration v1",
+  "description": "Portable connection settings. Credentials, local key-file paths and host trust are excluded. Runtime validation also checks unique IDs, graph references, cycles, host syntax and port availability.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schema_version", "origin", "sessions", "forwards", "settings"],
+  "properties": {
+    "format": {"const": "HopHarbor configuration"},
+    "schema_version": {"const": 1, "type": "integer"},
+    "origin": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "sessions": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/session"}},
+    "forwards": {"type": "array", "maxItems": 100, "items": {"$ref": "#/$defs/forward"}},
+    "settings": {"type": "object", "maxProperties": 0}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+    "text": {"type": "string", "maxLength": 1024},
+    "host": {"type": "string", "minLength": 1, "maxLength": 253, "description": "A literal DNS hostname or IP address, additionally validated by HopHarbor."},
+    "remotePort": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "localPort": {"type": "integer", "minimum": 1024, "maximum": 65535},
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "host", "username", "identity_required"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/text"},
+        "host": {"$ref": "#/$defs/host"},
+        "port": {"$ref": "#/$defs/remotePort", "default": 22},
+        "username": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,63}$"},
+        "jump_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"const": ""}, {"type": "null"}]},
+        "auth_mode": {"type": "string", "enum": ["agent", "key", "password", "key_password", ""]},
+        "keepalive_interval": {"type": "integer", "minimum": 0, "maximum": 600, "default": 30},
+        "keepalive_count": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3},
+        "identity_required": {"type": "boolean"},
+        "color": {"type": "string", "pattern": "^#[0-9a-fA-F]{6}$"}
+      }
+    },
+    "forward": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "server_id", "kind", "local_port"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"$ref": "#/$defs/text"},
+        "server_id": {"$ref": "#/$defs/id"},
+        "kind": {"enum": ["local", "socks", "http"]},
+        "local_port": {"$ref": "#/$defs/localPort"},
+        "remote_host": {"$ref": "#/$defs/text"},
+        "remote_port": {"type": "integer"},
+        "pool_size": {"type": "integer", "minimum": 1, "maximum": 4, "default": 1},
+        "autostart": {"type": "boolean", "default": false},
+        "probe_type": {"$ref": "#/$defs/text"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "local"}}},
+          "then": {
+            "required": ["remote_host", "remote_port"],
+            "properties": {
+              "remote_host": {"$ref": "#/$defs/host"},
+              "remote_port": {"$ref": "#/$defs/remotePort"}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

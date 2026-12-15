@@ -12,6 +12,7 @@ from unittest import mock
 from test_security import bare_manager, base_config, pm
 from configuration_portability import export_configuration, preview, digest
 from release_check import API, RELEASES, ReleaseChecker, interpret
+from session_tools import EndpointFailure, EndpointProofError, classify_endpoint_failure
 
 
 class ToolsTests(unittest.TestCase):
@@ -41,6 +42,34 @@ class ToolsTests(unittest.TestCase):
             s.setdefault('keepalive_interval', 30)
             s.setdefault('keepalive_count', 3)
         return export_configuration(config)
+
+    def test_duplicate_form_post_creates_independent_session_without_runtime_or_credentials(self):
+        original=copy.deepcopy(self.manager.server('uk'))
+        self.manager.runtime={'socks_uk':{}}
+        known=self.manager.data/'known_hosts'
+        known.write_text('[2001:db8::20]:2210 ssh-ed25519 synthetic\n')
+        pins=known.read_bytes()
+        forwards=copy.deepcopy(self.manager.config['tunnels'])
+        payload={k:v for k,v in original.items() if k!='id'}
+        payload.update(name='UK Copy',host='192.0.2.90')
+        with mock.patch.object(self.manager,'keychain',return_value={'has_password':False,'has_key_passphrase':False}) as credentials, \
+             mock.patch.object(self.manager,'start') as start, mock.patch.object(self.manager,'stop') as stop:
+            duplicated=self.manager.mutate('servers',None,payload)
+            ident=duplicated['id']
+            self.assertNotEqual(ident,'uk')
+            self.assertEqual(self.manager.server('uk'),original)
+            self.assertEqual(self.manager.server(ident)['jump_id'],original['jump_id'])
+            self.assertEqual(self.manager.config['tunnels'],forwards)
+            self.assertEqual(known.read_bytes(),pins)
+            self.assertEqual(self.manager.trusted_keys(self.manager.server(ident)),[])
+            self.assertEqual(credentials.call_args_list,[mock.call('has',{'server_id':ident})])
+            start.assert_not_called();stop.assert_not_called()
+            self.manager.mutate('servers',ident,{'name':'Renamed copy'})
+            self.manager.mutate('servers',ident,{},delete=True)
+            self.assertEqual(credentials.call_args_list[-1],mock.call('delete',{'server_id':ident}))
+        self.assertEqual(self.manager.server('uk'),original)
+        self.assertEqual(self.manager.runtime,{'socks_uk':{}})
+        self.assertEqual(known.read_bytes(),pins)
 
     def test_export_excludes_local_identity_authentication_and_runtime(self):
         document = self.foreign_document()
@@ -307,14 +336,39 @@ class ToolsTests(unittest.TestCase):
         child=SimpleNamespace(tick=lambda:calls.append('parent-forward'),blocked=False,proc=None,ready=False)
         self.manager.runtime={'socks_uk':dict(ssh=[child],ports=[],gost=None,healthy=0,status='starting',last_test=None)}
         self.manager.session_runtime={'uk':{}}
-        self.manager.halt=mock.Mock(wait=mock.Mock(side_effect=[False,True]))
+        self.manager.wait_for_watch = mock.Mock(side_effect=[False,True])
         self.manager.next_maintenance=10**15
         with mock.patch.object(self.manager,'tick_session_transports',side_effect=lambda ident:calls.append(ident)):
             self.manager.watch()
         self.assertEqual(calls,['parent-forward','uk'])
 
+    def test_standalone_monitor_failure_does_not_stop_other_connections_or_next_tick(self):
+        self.manager.config['servers'].append(dict(id='other',name='Other',host='192.0.2.40',port=22,username='alice'))
+        broken = SimpleNamespace(proc=None,ready=False,blocked=False,tick=mock.Mock())
+        healthy = SimpleNamespace(proc=None,ready=False,blocked=False,tick=mock.Mock())
+        broken_path=mock.Mock()
+        broken_path.unlink.side_effect=[OSError('synthetic stale socket error'),None]
+        self.manager.session_runtime={
+            'iran':dict(child=broken,path=broken_path,status='connecting'),
+            'other':dict(child=healthy,path=mock.Mock(),status='connecting'),
+        }
+        forward=SimpleNamespace(tick=mock.Mock(),blocked=False,proc=None,ready=False)
+        self.manager.runtime={'socks_uk':dict(ssh=[forward],ports=[],gost=None,healthy=0,status='starting',last_test=None)}
+        self.manager.wait_for_watch = mock.Mock(side_effect=[False,False,True])
+        self.manager.next_maintenance=10**15
+        with mock.patch.object(self.manager,'control_ready',return_value=True), \
+             mock.patch.object(self.manager,'ordered_servers',wraps=self.manager.ordered_servers) as order:
+            self.manager.watch()
+        self.assertEqual(order.call_count,2)
+        self.assertEqual(healthy.tick.call_count,2)
+        self.assertEqual(forward.tick.call_count,2)
+        self.assertEqual(broken.tick.call_count,1)
+        self.assertEqual(self.manager.session_runtime['iran']['status'],'connected')
+        self.assertEqual(self.manager.session_runtime['other']['status'],'connected')
+        self.assertTrue(any('synthetic stale socket error' in x['message'] for x in self.manager.logs))
+
     def test_long_running_watch_requests_the_throttled_periodic_check(self):
-        self.manager.halt=mock.Mock(wait=mock.Mock(side_effect=[False,False,True]))
+        self.manager.wait_for_watch = mock.Mock(side_effect=[False,False,True])
         self.manager.next_maintenance=10**15
         self.manager.release_checker=mock.Mock()
         self.manager.watch()
@@ -322,8 +376,10 @@ class ToolsTests(unittest.TestCase):
 
     def test_trust_ticket_is_endpoint_revision_and_session_bound(self):
         original=copy.deepcopy(self.manager.config['servers'][0])
+        (self.manager.data/'known_hosts').write_text('192.0.2.10 ssh-ed25519 synthetic\n')
         self.manager.trust_proofs={'iran':dict(ticket='proof',expires=10**15,revision=digest(self.manager.config),
-               original=original,host='192.0.2.99',port=2222,keys=['ssh-ed25519 synthetic'])}
+               original=original,host='192.0.2.99',port=2222,keys=['ssh-ed25519 synthetic'],
+               trust_revision=self.manager.endpoint_trust_revision(),tasks=[])}
         record=dict(original,host='192.0.2.99',port=2222)
         self.assertIn('[192.0.2.99]:2222',self.manager.verified_pin('iran',record,'proof'))
         for change in ({'port':2223},{'jump_id':'uk'},{'username':'other'}):
@@ -344,6 +400,122 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(self.manager.config,before)
         self.assertEqual(self.manager.config_path.read_bytes(),disk)
         self.assertEqual(known.read_bytes(),pins)
+
+    def endpoint_ticket(self):
+        original = copy.deepcopy(self.manager.server('iran'))
+        known = self.manager.data/'known_hosts'
+        known.write_text('192.0.2.10 ssh-ed25519 synthetic\n')
+        proof = dict(ticket='proof', expires=10**15, revision=digest(self.manager.config),
+                     original=original, host='192.0.2.99', port=2222,
+                     keys=['ssh-ed25519 synthetic'], trust_revision=self.manager.endpoint_trust_revision(),
+                     tasks=self.manager.endpoint_task_snapshot(self.manager.endpoint_tasks('iran')))
+        self.manager.trust_proofs = {'iran': proof}
+        return dict(host='192.0.2.99', port=2222, trust_ticket='proof')
+
+    def test_verified_endpoint_save_preserves_stopped_intents_and_order(self):
+        request = self.endpoint_ticket()
+        original = copy.deepcopy(self.manager.config)
+        with mock.patch.object(self.manager, 'start') as start, mock.patch.object(self.manager, 'stop') as stop:
+            result = self.manager.mutate('servers', 'iran', request)
+            self.assertEqual(result['reconnect_requested'], 0)
+            start.assert_not_called()
+            stop.assert_not_called()
+        original['servers'][0].update(host=request['host'], port=request['port'])
+        self.assertEqual(self.manager.config, original)
+        self.assertEqual(json.loads(self.manager.config_path.read_text()), original)
+        self.assertIn('[192.0.2.99]:2222 ssh-ed25519 synthetic', (self.manager.data/'known_hosts').read_text())
+        with self.assertRaises(ValueError):
+            self.manager.mutate('servers','iran',request)
+
+    def test_active_dependent_requires_confirmation_and_only_restarts_active(self):
+        self.manager.runtime['socks_uk'] = {}
+        self.manager.config['tunnels'].append(dict(self.manager.config['tunnels'][0], id='off',local_port=20831))
+        request = self.endpoint_ticket()
+        with mock.patch.object(self.manager,'stop', side_effect=lambda ident:self.manager.runtime.pop(ident)), \
+             mock.patch.object(self.manager,'start', side_effect=lambda ident:self.manager.runtime.update({ident:{}})) as start:
+            with self.assertRaisesRegex(ValueError,'Confirm'):
+                self.manager.mutate('servers','iran',request)
+            self.assertIn('socks_uk',self.manager.runtime)
+            result = self.manager.mutate('servers','iran',dict(request,confirm_reconnect=True))
+            start.assert_called_once_with('socks_uk')
+            self.assertEqual(result['reconnect_requested'], 1)
+            self.assertNotIn('off',self.manager.runtime)
+
+    def test_stale_confirmation_and_trust_mutation_fail_before_disconnect(self):
+        request = self.endpoint_ticket()
+        self.manager.runtime['socks_uk'] = {}
+        with mock.patch.object(self.manager,'stop') as stop:
+            with self.assertRaisesRegex(ValueError,'Dependent connections changed'):
+                self.manager.mutate('servers','iran',dict(request,confirm_reconnect=True))
+            stop.assert_not_called()
+        request = self.endpoint_ticket()
+        known = self.manager.data/'known_hosts'
+        known.write_text(known.read_text()+'[192.0.2.99]:2222 ssh-ed25519 different\n')
+        with mock.patch.object(self.manager,'stop') as stop:
+            with self.assertRaisesRegex(ValueError,'Host trust changed'):
+                self.manager.mutate('servers','iran',dict(request,confirm_reconnect=True))
+            stop.assert_not_called()
+
+    def test_destination_conflict_is_rejected_before_proof_spawn(self):
+        known = self.manager.data/'known_hosts'
+        known.write_text('192.0.2.10 ssh-ed25519 original\n[192.0.2.99]:2222 ssh-ed25519 conflicting\n')
+        with mock.patch.object(self.manager,'make_child') as child, self.assertRaisesRegex(ValueError,'different or restricted'):
+            self.manager.prove_endpoint('iran',dict(host='192.0.2.99',port=2222))
+        child.assert_not_called()
+
+    def test_endpoint_failure_reasons_are_actionable_without_raw_stderr(self):
+        cases = [
+            ('ssh: connect to host 192.0.2.10 port 22: Network is unreachable', True, EndpointFailure.FIREWALL_UNREACHABLE, 'Firewall'),
+            ('ssh: connect to host 192.0.2.10 port 22: Network is unreachable', False, EndpointFailure.NETWORK_UNREACHABLE, 'routing'),
+            ('Connection timed out during banner exchange', True, EndpointFailure.HANDSHAKE_TIMEOUT, 'SSH handshake timed out'),
+            ('ssh: connect to host 192.0.2.10 port 22: Connection refused', False, EndpointFailure.CONNECTION_REFUSED, 'SSH port'),
+            ('Host key verification failed.', True, EndpointFailure.HOST_KEY, 'host key'),
+            ('alice@192.0.2.10: Permission denied (publickey).', False, EndpointFailure.AUTHENTICATION, 'username'),
+        ]
+        for line, firewall, expected, guidance in cases:
+            with self.subTest(reason=expected):
+                failure = classify_endpoint_failure(line, firewall)
+                self.assertEqual(failure, expected)
+                error = EndpointProofError(failure)
+                self.assertEqual(error.reason, expected.value)
+                self.assertIn(guidance, str(error))
+                self.assertIn('original endpoint and trust are unchanged', str(error))
+                self.assertNotIn('192.0.2.10', str(error))
+                self.assertNotIn('alice', str(error))
+        self.assertIsNone(classify_endpoint_failure('Connection closed by UNKNOWN port 65535', True))
+
+    def test_proof_log_redacts_target_and_preserves_first_specific_reason(self):
+        child=pm.Child(['ssh'], 'Endpoint continuity check', self.manager, 'proof-uk', 'uk')
+        child.endpoint_proof_failure=None
+        child.endpoint_proof_through_firewall=True
+        child.endpoint_proof_log_complete=threading.Event()
+        process=SimpleNamespace(stdout=io.BytesIO(b'ssh: connect to host 192.0.2.10 port 22: Network is unreachable\nConnection timed out during banner exchange\n'))
+        child.read_log(process)
+        self.assertEqual(child.endpoint_proof_failure, EndpointFailure.FIREWALL_UNREACHABLE)
+        self.assertIn('Firewall', child.error)
+        self.assertNotIn('192.0.2.10', child.error)
+        self.assertTrue(child.endpoint_proof_log_complete.is_set())
+
+    def test_revoked_original_key_cannot_authorize_endpoint_proof(self):
+        known = self.manager.data/'known_hosts'
+        known.write_text('192.0.2.10 ssh-ed25519 synthetic\n@revoked 192.0.2.10 ssh-ed25519 synthetic\n')
+        with mock.patch.object(self.manager,'make_child') as child, self.assertRaisesRegex(ValueError,'different or restricted'):
+            self.manager.prove_endpoint('iran',dict(host='192.0.2.99',port=2222))
+        child.assert_not_called()
+
+    def test_failed_persistence_restores_original_endpoint_and_active_intent(self):
+        self.manager.runtime['socks_uk'] = {}
+        request = self.endpoint_ticket()
+        original = copy.deepcopy(self.manager.config)
+        pins = (self.manager.data/'known_hosts').read_text()
+        with mock.patch.object(self.manager,'stop', side_effect=lambda ident:self.manager.runtime.pop(ident)), \
+             mock.patch.object(self.manager,'start', side_effect=lambda ident:self.manager.runtime.update({ident:{}})), \
+             mock.patch.object(self.manager,'save', side_effect=[OSError('synthetic failure'),None]):
+            with self.assertRaisesRegex(ValueError,'Original settings were restored'):
+                self.manager.mutate('servers','iran',dict(request,confirm_reconnect=True))
+        self.assertEqual(self.manager.config,original)
+        self.assertEqual((self.manager.data/'known_hosts').read_text(),pins)
+        self.assertIn('socks_uk', self.manager.runtime)
 
     def test_shutdown_cancels_and_reaps_owned_inflight_endpoint_proof(self):
         self.manager.service_lock=None

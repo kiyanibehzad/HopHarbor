@@ -1,4 +1,5 @@
 import AppKit
+import CoreFoundation
 import CoreServices
 import Foundation
 import WebKit
@@ -11,6 +12,7 @@ private struct PanelControl: Decodable {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
     private var statusItem: NSStatusItem!
+    private var panelCloseMonitor: Any?
     private var window: NSWindow!
     private var rootView: NSView!
     private var webView: WKWebView?
@@ -20,7 +22,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var recoveryPolicy = PanelRecoveryPolicy()
     private var recoveryWork: DispatchWorkItem?
     private var pageGeneration = 0
+    private var panelAuthenticated = false
+    private struct TerminalLayout {
+        let rect: NSRect
+        let theme: String
+    }
+
+    private var terminalRequestCount = 0
+    private var terminalWindow: TerminalWindow?
+    private var terminalLayout: TerminalLayout?
+    private var terminalLayoutEpoch = 0
+    private var terminalLayoutVerified = false
+    private var terminalMenuPending = false
     private var needsReauthentication = false
+#if HOPHARBOR_LOCAL_TERMINAL_PREVIEW
+    private var fixtureProcess: Process?
+    private var fixtureInput: Pipe?
+#endif
 #if HOPHARBOR_PANEL_TESTING
     private let testingWebsiteDataStore = WKWebsiteDataStore.nonPersistent()
     private var blockedFrameNavigations = 0
@@ -36,8 +54,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         buildMenu()
         buildWindow()
         buildApplicationMenu()
+        panelCloseMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if let self, self.window.isKeyWindow, self.window.attachedSheet == nil,
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "w" {
+                if let terminal = self.terminalWindow, terminal.isFocused, terminal.count > 0 {
+                    return event // The terminal document handles Command-W for its selected tab.
+                }
+                self.window.performClose(nil)
+                return nil
+            }
+            return event
+        }
+#if HOPHARBOR_LOCAL_TERMINAL_PREVIEW
+        startPrivateFixture()
+#else
         showPanel(nil)
+#endif
     }
+
+#if HOPHARBOR_LOCAL_TERMINAL_PREVIEW
+    private func startPrivateFixture() {
+        guard let script = Bundle.main.object(forInfoDictionaryKey: "HopHarborPreviewFixtureScript") as? String else {
+            showPanel(nil)
+            return
+        }
+        let process = Process()
+        let input = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-I", "-B", script, "serve", "--owned"]
+        process.standardInput = input
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            fixtureProcess = process
+            fixtureInput = input
+            waitForPrivateFixture(attempt: 0)
+        } catch {
+            showPanel(nil)
+        }
+    }
+
+    private func waitForPrivateFixture(attempt: Int) {
+        guard let process = fixtureProcess, process.isRunning, attempt < 50 else {
+            showPanel(nil)
+            return
+        }
+        let ready = controlURL().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixture-process.json")
+        if let data = try? Data(contentsOf: ready),
+           let state = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           state["pid"] as? Int == Int(process.processIdentifier), state["app_owned"] as? Bool == true {
+            showPanel(nil)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.waitForPrivateFixture(attempt: attempt + 1)
+            }
+        }
+    }
+#endif
 
     private func buildMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -53,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let reload = NSMenuItem(title: "Reload Panel", action: #selector(reloadPanel(_:)), keyEquivalent: "r")
         reload.target = self
         menu.addItem(reload)
+        if TerminalWindow.available { menu.addItem(terminalMenuItem()) }
         menu.addItem(.separator())
         let hint = NSMenuItem(title: "Closing this panel keeps connections running", action: nil, keyEquivalent: "")
         hint.isEnabled = false
@@ -139,12 +216,155 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         bar.addItem(editItem)
 
         let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(NSMenuItem(title: "Close Panel", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w"))
+        // The offline terminal owns Command-W for closing its active tab.
+        windowMenu.addItem(NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: ""))
+        if TerminalWindow.available { windowMenu.addItem(terminalMenuItem()) }
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         windowItem.submenu = windowMenu
         bar.addItem(windowItem)
         NSApp.mainMenu = bar
         NSApp.windowsMenu = windowMenu
+    }
+
+    private func terminalMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Open Terminal", action: #selector(showTerminal(_:)), keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    private func terminal() -> TerminalWindow? {
+        guard TerminalWindow.available else { return nil }
+        if terminalWindow == nil {
+            let data = controlURL().deletingLastPathComponent()
+            let app = (Bundle.main.object(forInfoDictionaryKey: "HopHarborRuntimeDirectory") as? String)
+                .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? data.appendingPathComponent("app", isDirectory: true)
+            let terminal = TerminalWindow(data: data, app: app)
+            terminal.onCountChanged = { [weak self] count in self?.publishTerminalCount(count) }
+            terminal.onExpand = { [weak self] expanded in self?.expandTerminal(expanded) }
+            terminal.onLoadFailure = { [weak self] in self?.terminalFailed() }
+            terminalWindow = terminal
+        }
+        return terminalWindow
+    }
+
+    @objc private func showTerminal(_ sender: Any?) {
+        guard TerminalWindow.available else { return }
+        terminalMenuPending = true
+        showPanel(sender)
+        openTerminalWorkspaceIfReady()
+    }
+
+    private func openTerminalWorkspaceIfReady() {
+        guard terminalMenuPending, panelAuthenticated, !needsReauthentication, let browser = webView else { return }
+        terminalMenuPending = false
+        browser.evaluateJavaScript("window.hopTerminalPanel?.show()")
+    }
+
+    private func publishTerminalCount(_ count: Int) {
+        guard panelAuthenticated, !needsReauthentication, let browser = webView else { return }
+        browser.callAsyncJavaScript("window.hopTerminalPanel?.count(count)",
+                                    arguments: ["count": count], in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func expandTerminal(_ expanded: Bool) {
+        guard panelAuthenticated, terminalLayoutVerified, terminalLayout != nil, let browser = webView else { return }
+        browser.callAsyncJavaScript("window.hopTerminalPanel?.expand(expanded)",
+                                    arguments: ["expanded": expanded], in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func terminalFailed() {
+        hideTerminal()
+        guard window.isVisible else { return }
+        let alert = NSAlert()
+        alert.messageText = "The offline terminal could not be loaded."
+        alert.informativeText = "Open the Terminal workspace again to retry."
+        if window.attachedSheet == nil { alert.beginSheetModal(for: window) }
+    }
+
+    private func hideTerminal(detach: Bool = false) {
+        terminalLayout = nil
+        terminalLayoutEpoch += 1
+        terminalLayoutVerified = false
+        terminalWindow?.hide(returnFocusTo: webView, detach: detach)
+    }
+
+    private func terminalNumber(_ value: Any?, in range: ClosedRange<Int>) -> CGFloat? {
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              range.contains(number.intValue), number.doubleValue == Double(number.intValue) else { return nil }
+        return CGFloat(number.intValue)
+    }
+
+    private func terminalFrame(_ layout: TerminalLayout, in browser: WKWebView) -> NSRect {
+        let visible = rootView.convert(browser.bounds, from: browser).intersection(rootView.bounds)
+        let viewport = rootView.convert(browser.bounds, from: browser)
+        let scale = browser.pageZoom * browser.magnification
+        let rect = layout.rect
+        let y = rootView.isFlipped ? viewport.minY + rect.minY * scale : viewport.maxY - rect.maxY * scale
+        return NSRect(x: viewport.minX + rect.minX * scale, y: y,
+                      width: rect.width * scale, height: rect.height * scale).intersection(visible)
+    }
+
+    private func placeTerminal() {
+        guard panelAuthenticated, !needsReauthentication, terminalLayoutVerified,
+              let layout = terminalLayout, let browser = webView, window.isVisible else { return }
+        let frame = terminalFrame(layout, in: browser)
+        guard !frame.isEmpty else {
+            terminalWindow?.hide(returnFocusTo: browser)
+            return
+        }
+        terminal()?.place(in: rootView, above: browser, frame: frame, theme: layout.theme)
+    }
+
+    private func updateTerminalLayout(_ body: [String: Any], browser: WKWebView) {
+        guard let visible = body["visible"] as? NSNumber, CFGetTypeID(visible) == CFBooleanGetTypeID() else { return }
+        if !visible.boolValue {
+            if body.count == 2 { hideTerminal() }
+            return
+        }
+        guard panelAuthenticated, !needsReauthentication, TerminalWindow.available, body.count == 7,
+              let x = terminalNumber(body["x"], in: -16_384...16_384),
+              let y = terminalNumber(body["y"], in: -16_384...16_384),
+              let width = terminalNumber(body["width"], in: 1...16_384),
+              let height = terminalNumber(body["height"], in: 1...16_384),
+              let theme = body["theme"] as? String, ["light", "dark"].contains(theme) else { return }
+        let isFirstLayout = terminalLayout == nil
+        terminalLayout = TerminalLayout(rect: NSRect(x: x, y: y, width: width, height: height), theme: theme)
+        if terminalLayoutVerified {
+            placeTerminal()
+        } else if isFirstLayout {
+            verifyTerminalAccess(browser: browser) { [weak self] authorized in
+                guard let self else { return }
+                guard authorized else { self.hideTerminal(); return }
+                self.terminalLayoutVerified = true
+                self.placeTerminal()
+            }
+        }
+    }
+
+    private func verifyTerminalAccess(browser: WKWebView, serverID: String? = nil,
+                                      completion: @escaping (Bool) -> Void) {
+        let generation = pageGeneration
+        let layoutEpoch = terminalLayoutEpoch
+        let proof = """
+        const cancel = new AbortController();
+        const timer = setTimeout(() => cancel.abort(), 5000);
+        try {
+            const result = await fetch('/api/state', {credentials: 'same-origin', cache: 'no-store',
+                                                     redirect: 'error', signal: cancel.signal});
+            if (!result.ok) return false;
+            return id === null || (await result.json()).servers.some(server => server.id === id);
+        } finally {
+            clearTimeout(timer);
+        }
+        """
+        browser.callAsyncJavaScript(proof, arguments: ["id": serverID as Any? ?? NSNull()],
+                                    in: nil, in: .defaultClient) { [weak self, weak browser] result in
+            guard let self, let browser, browser === self.webView, generation == self.pageGeneration else { return }
+            if serverID != nil { self.terminalRequestCount -= 1 }
+            guard layoutEpoch == self.terminalLayoutEpoch, self.terminalLayout != nil,
+                  self.panelAuthenticated, !self.needsReauthentication else { return }
+            completion((try? result.get()) as? Bool == true)
+        }
     }
 
     @objc private func showPanel(_ sender: Any?) {
@@ -184,6 +404,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // System session termination must never be vetoed by the menu bar behavior.
         if allowTermination || isSystemQuitEvent(NSAppleEventManager.shared().currentAppleEvent) {
+            terminalWindow?.shutdown()
+#if HOPHARBOR_LOCAL_TERMINAL_PREVIEW
+            try? fixtureInput?.fileHandleForWriting.close()
+#endif
             discardPage()
             return .terminateNow
         }
@@ -255,6 +479,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 #else
         configuration.websiteDataStore = .default()
 #endif
+        if TerminalWindow.available {
+            configuration.userContentController.addUserScript(WKUserScript(
+                source: "Object.defineProperty(window, 'HopHarborNativeTerminal', { value: true });",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         configuration.userContentController.add(self, name: "hopharborPanel")
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let browser = WKWebView(frame: .zero, configuration: configuration)
@@ -277,6 +506,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private func discardPage() {
         // Destroying the page stops its status polling while the panel is closed.
         pageGeneration += 1
+        hideTerminal(detach: true)
+        panelAuthenticated = false
+        terminalRequestCount = 0
         recoveryWork?.cancel()
         recoveryWork = nil
         needsReauthentication = false
@@ -292,6 +524,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     private func recoverPanel(_ browser: WKWebView, manual: Bool) {
         guard browser === webView else { return }
+        hideTerminal()
+        panelAuthenticated = false
         needsReauthentication = true
         guard window.isVisible, !window.isMiniaturized, recoveryWork == nil,
               let delay = recoveryPolicy.delay(manual: manual, now: ProcessInfo.processInfo.systemUptime) else {
@@ -320,17 +554,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 scheme: origin.protocol, host: origin.host, port: origin.port,
                 frameURL: message.frameInfo.request.url, activePort: activePort),
               let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
-        if action == "exportConfiguration", body.count == 2,
+        if action == "terminalLayout", let browser = webView {
+            updateTerminalLayout(body, browser: browser)
+        } else if action == "openTerminal", body.count == 2, panelAuthenticated, !needsReauthentication,
+                  terminalLayout != nil, TerminalWindow.available, let browser = webView,
+                  let id = body["serverId"] as? String, TerminalWindow.validID(id), terminalRequestCount < 4 {
+            terminalRequestCount += 1
+            verifyTerminalAccess(browser: browser, serverID: id) { [weak self] authorized in
+                guard let self, authorized else { return }
+                self.terminalLayoutVerified = true
+                self.placeTerminal()
+                self.terminalWindow?.show(open: id)
+            }
+        } else if action == "exportConfiguration", body.count == 2,
            let document = body["document"] as? [String: Any],
            document["format"] as? String == "HopHarbor configuration",
            let data = try? JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys]),
            data.count <= 262_144, let browser = webView, !fileDialogActive {
-            exportConfiguration(data, browser: browser)
+            exportConfiguration(data, name: "HopHarbor-configuration.json", fileType: "json", browser: browser)
+        } else if action == "exportOpenSSH", body.count == 2,
+                  let text = body["text"] as? String, text.hasPrefix("# HopHarbor OpenSSH interchange"),
+                  let data = text.data(using: .utf8), data.count <= 262_144,
+                  let browser = webView, !fileDialogActive {
+            exportConfiguration(data, name: "HopHarbor-ssh-config.conf", fileType: "conf", browser: browser)
         } else if action == "ready", body.count == 1 {
             recoveryWork?.cancel()
             recoveryWork = nil
             recoveryPolicy.authenticated()
+            panelAuthenticated = true
             needsReauthentication = false
+            publishTerminalCount(terminalWindow?.count ?? 0)
+            openTerminalWorkspaceIfReady()
         } else if action == "reauthenticate", body.count == 2,
                   let reason = body["reason"] as? String,
                   ["authentication", "retry"].contains(reason), let browser = webView {
@@ -351,32 +605,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         fileDialogActive = true
         let generation = pageGeneration
         let panel = NSOpenPanel()
-        panel.title = "Import HopHarbor configuration"
+        panel.title = "Select configuration file"
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        panel.allowedFileTypes = ["json"]
+        // OpenSSH's standard config filename has no extension. The controller
+        // validates the selected format as data, independent of its extension.
         panel.beginSheetModal(for: window) { [weak self, weak browser] result in
             guard let self = self else { completionHandler(nil); return }
             self.fileDialogActive = false
             guard result == .OK, let url = panel.url, generation == self.pageGeneration,
-                  browser === self.webView,
-                  let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let browser = browser, browser === self.webView else { completionHandler(nil); return }
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   (attributes[.type] as? FileAttributeType) == .typeRegular,
                   let size = attributes[.size] as? NSNumber, size.intValue <= 262_144 else {
-                completionHandler(nil); return
+                completionHandler(nil)
+                browser.evaluateJavaScript("window.dispatchEvent(new CustomEvent('hopharbor-file-result',{detail:{status:'invalidImport'}}))", completionHandler: nil)
+                return
             }
             completionHandler([url])
         }
     }
 
-    private func exportConfiguration(_ data: Data, browser: WKWebView) {
+    private func exportConfiguration(_ data: Data, name: String, fileType: String, browser: WKWebView) {
         fileDialogActive = true
         let generation = pageGeneration
         let panel = NSSavePanel()
         panel.title = "Export HopHarbor configuration"
-        panel.nameFieldStringValue = "HopHarbor-configuration.json"
-        panel.allowedFileTypes = ["json"]
+        panel.nameFieldStringValue = name
+        panel.allowedFileTypes = [fileType]
         panel.canCreateDirectories = true
         panel.beginSheetModal(for: window) { [weak self, weak browser] result in
             guard let self = self else { return }
@@ -402,6 +659,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func windowDidDeminiaturize(_ notification: Notification) {
         if needsReauthentication { loadPanel() }
+        else { placeTerminal() }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        // Keep the sibling clipped until WebKit posts the new placeholder geometry.
+        placeTerminal()
     }
 
     private func removeChildren() {
@@ -478,6 +741,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         if isLocal { lastMainFrameNavigation = navigationAction }
 #endif
         decisionHandler(isLocal ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        panelAuthenticated = false
+        hideTerminal()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

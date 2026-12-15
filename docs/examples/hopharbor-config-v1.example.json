@@ -1,0 +1,66 @@
+{
+  "format": "HopHarbor configuration",
+  "schema_version": 1,
+  "origin": "11111111111111111111111111111111",
+  "sessions": [
+    {
+      "id": "edge",
+      "name": "Example Edge",
+      "host": "192.0.2.10",
+      "port": 2222,
+      "username": "demo",
+      "jump_id": null,
+      "auth_mode": "agent",
+      "keepalive_interval": 30,
+      "keepalive_count": 3,
+      "identity_required": false,
+      "color": "#58A6A6"
+    },
+    {
+      "id": "target",
+      "name": "Example Target",
+      "host": "192.0.2.20",
+      "port": 22,
+      "username": "demo",
+      "jump_id": "edge",
+      "auth_mode": "key",
+      "keepalive_interval": 30,
+      "keepalive_count": 3,
+      "identity_required": true,
+      "color": "#A28BCB"
+    }
+  ],
+  "forwards": [
+    {
+      "id": "tcp",
+      "name": "Example TCP",
+      "server_id": "target",
+      "kind": "local",
+      "local_port": 51810,
+      "remote_host": "127.0.0.1",
+      "remote_port": 8080,
+      "pool_size": 1,
+      "autostart": false,
+      "probe_type": "tcp"
+    },
+    {
+      "id": "socks",
+      "name": "Example SOCKS",
+      "server_id": "target",
+      "kind": "socks",
+      "local_port": 51811,
+      "pool_size": 2,
+      "autostart": false
+    },
+    {
+      "id": "http",
+      "name": "Example HTTP",
+      "server_id": "edge",
+      "kind": "http",
+      "local_port": 51812,
+      "pool_size": 1,
+      "autostart": false
+    }
+  ],
+  "settings": {}
+}

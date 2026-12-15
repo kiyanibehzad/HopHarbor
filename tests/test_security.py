@@ -56,6 +56,7 @@ def bare_manager(data, config=None):
     m.front_probe_lock = threading.Lock()
     m.front_probes = {}
     m.halt = threading.Event()
+    m.watch_requested = threading.Event()
     m.wake_monitor = mock.Mock(resumed=mock.Mock(return_value=False))
     m.child_env = dict(os.environ)
     m.cookies = {}
@@ -250,6 +251,16 @@ class HTTPBoundaryTests(unittest.TestCase):
                                              {'Cookie': cookie, **changes})
                 self.assertEqual(status, 403)
         self.assertEqual(self.manager.calls, [])
+
+    def test_openssh_routes_require_existing_origin_and_session(self):
+        status,_,_=self.request('GET','/api/config/export-openssh')
+        self.assertEqual(status,401)
+        status,_,_=self.request('POST','/api/config/preview-openssh',{'text':'Host test'})
+        self.assertEqual(status,401)
+        cookie=self.login_cookie()
+        status,_,_=self.request('POST','/api/config/preview-openssh',{'text':'Host test'},
+                                {'Cookie':cookie,'Origin':'https://attacker.invalid'})
+        self.assertEqual(status,403)
 
     def test_wrong_bootstrap_token_and_bad_json_are_rejected(self):
         status, _, _ = self.request('POST', '/api/session', {'token': 'incorrect'})

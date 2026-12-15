@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HopHarbor Terminal</title>
+  <link rel="stylesheet" href="vendor/xterm.css">
+  <link rel="stylesheet" href="terminal.css">
+  <script defer src="vendor/xterm.js"></script>
+  <script defer src="vendor/addon-fit.js"></script>
+  <script defer src="terminal.js"></script>
+</head>
+<body>
+  <header id="bar">
+    <div id="tabStrip">
+      <button id="scrollLeft" class="icon" title="Scroll tabs left" aria-label="Scroll tabs left" aria-controls="tabs" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
+      </button>
+      <div id="tabs" role="tablist" aria-label="SSH terminals"></div>
+      <button id="scrollRight" class="icon" title="Scroll tabs right" aria-label="Scroll tabs right" aria-controls="tabs" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+      </button>
+    </div>
+    <button id="newTab" class="icon" title="New terminal (⌘T)" aria-label="New terminal" aria-controls="picker" aria-expanded="false">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12"/></svg>
+    </button>
+    <section id="picker" hidden aria-label="Open a terminal">
+      <input id="search" type="search" placeholder="Search sessions" aria-label="Search sessions" autocomplete="off" spellcheck="false">
+      <div id="choices"></div>
+    </section>
+  </header>
+  <main id="screens">
+    <section id="empty">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 7 7-7 7m9 0h7"/></svg>
+      <h1>Terminal</h1>
+      <p>Choose a saved session to open an SSH terminal.</p>
+      <button class="action" id="choose">Open a session</button>
+    </section>
+  </main>
+  <div id="notice" role="alert" hidden></div>
+  <footer hidden id="status">
+    <div id="connection"><i aria-hidden="true"></i><span id="statusText" role="status"></span></div>
+    <span id="dimensions" title="Text size: ⌘+ / ⌘− · Reset: ⌘0"></span>
+  </footer>
+  <div id="tabMenu" role="menu" aria-label="Tab actions" hidden>
+    <button id="menuNew" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12"/></svg>
+      New tab <kbd>⌘T</kbd>
+    </button>
+    <button id="duplicate" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7.5" y="7.5" width="9.5" height="9.5" rx="2"/><path d="M5 13a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2"/></svg>
+      Duplicate <kbd>⌘D</kbd>
+    </button>
+    <button id="rename" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 12 9-9 4 4-9 9-5 1zM11 5l4 4"/></svg>
+      Rename tab…
+    </button>
+    <hr>
+    <button id="connect" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3.5 16 10 5 16.5Z"/></svg>
+      Connect
+    </button>
+    <button id="disconnect" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2"/></svg>
+      Disconnect
+    </button>
+    <button id="reconnect" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M17 4v5h-5M3 16v-5h5M4 7a6.5 6.5 0 0 1 11-2l2 3M3 12l2 3a6.5 6.5 0 0 0 11-2"/></svg>
+      Reconnect
+    </button>
+    <hr>
+    <button id="expand" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14"/></svg>
+      <span>Hide sidebar</span>
+    </button>
+    <button id="closeTab" role="menuitem" tabindex="-1">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      Close tab <kbd>⌘W</kbd>
+    </button>
+  </div>
+  <dialog id="renameDialog" aria-labelledby="renameTitle" aria-describedby="renameHelp">
+    <form id="renameForm">
+      <h2 id="renameTitle">Rename tab</h2>
+      <input id="renameInput" aria-label="Tab name" maxlength="64" autocomplete="off" spellcheck="false" autofocus>
+      <p id="renameHelp">Only this tab changes. Clear the name to use the session name.</p>
+      <div class="dialog-actions">
+        <button id="renameCancel" type="button">Cancel</button>
+        <button id="renameSave" type="submit" class="action">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="pasteDialog" aria-labelledby="pasteTitle" aria-describedby="pasteHelp">
+    <h2 id="pasteTitle">Paste multiple lines?</h2>
+    <p id="pasteHelp">Pasting into <strong id="pasteTarget" dir="auto"></strong> may run commands immediately.</p>
+    <div class="dialog-actions">
+      <button id="pasteCancel" autofocus>Cancel</button>
+      <button id="pasteConfirm" class="action">Paste</button>
+    </div>
+  </dialog>
+  <template id="tabTemplate">
+    <div class="tab">
+      <button role="tab" class="label" aria-haspopup="menu" aria-controls="tabMenu">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 5 5 5-5 5m7 0h5"/></svg>
+        <i class="tab-state" aria-hidden="true"></i>
+        <span dir="auto"></span>
+        <small hidden></small>
+      </button>
+      <button type="button" class="tab-close" tabindex="-1" title="Close tab (⌘W)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+  </template>
+</body>
+</html>

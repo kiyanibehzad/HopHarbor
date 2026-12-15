@@ -12,6 +12,7 @@ def main():
     p.add_argument('--data-dir', required=True)
     p.add_argument('--app-dir', required=True)
     p.add_argument('--server', required=True)
+    p.add_argument('--ssh-config', type=Path)
     p.add_argument('--host', required=True)
     p.add_argument('--port', required=True, type=int)
     a = p.parse_args()
@@ -33,7 +34,8 @@ def main():
                       SSH_ASKPASS=str(Path(a.app_dir).resolve() / 'askpass.py'),
                       SSH_ASKPASS_REQUIRE='force', DISPLAY='HopHarbor', LC_ALL='C')
     target = '[%s]:%s' % (a.host, a.port) if ':' in a.host else '%s:%s' % (a.host, a.port)
-    os.execv('/usr/bin/ssh', ['/usr/bin/ssh', '-F', str(Path(a.data_dir).resolve() / 'ssh_config'),
+    config = a.ssh_config or Path(a.data_dir).resolve() / 'ssh_config'
+    os.execv('/usr/bin/ssh', ['/usr/bin/ssh', '-F', str(config),
                              '-W', target, 'pm_' + a.server])
 
 if __name__ == '__main__':

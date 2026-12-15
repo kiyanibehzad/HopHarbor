@@ -123,7 +123,7 @@ function colorMarker(server,scope){
   button.setAttribute('aria-expanded',String(activePopover?.toggleId===button.id));
   return button;
 }
-const titles={dashboard:['Overview','A clear view of your SSH connections and forwarding.'],tunnels:['Port Forwarding','Manage local proxy ports and TCP forwarding.'],servers:['Sessions','Saved SSH connection settings and authentication.'],logs:['Logs','Connection activity and diagnostic details.']};
+const titles={terminal:['Terminal','SSH terminals'],dashboard:['Overview','A clear view of your SSH connections and forwarding.'],tunnels:['Port Forwarding','Manage local proxy ports and TCP forwarding.'],servers:['Sessions','Saved SSH connection settings and authentication.'],logs:['Logs','Connection activity and diagnostic details.']};
 const statusText={connected:'Connected',degraded:'Partially connected',starting:'Connecting',stopped:'Disconnected',error:'Connection error'};
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined&&text!==null)n.textContent=String(text);return n}
 function children(parent,...nodes){nodes.flat().filter(Boolean).forEach(n=>parent.append(n));return parent}
@@ -149,10 +149,83 @@ function postNativePanelMessage(message){
 function requestNativeRecovery(reason){if(reason==='authentication'){if(nativeRecoveryRequested)return false;nativeRecoveryRequested=true}return postNativePanelMessage({action:'reauthenticate',reason})}
 function retryLockedPanel(){if(requestNativeRecovery('retry'))return;authorized=true;$('lockedScreen').hidden=true;refresh(true)}
 function showLocked(copy){authorized=false;$('lockedScreen').hidden=false;if(copy)$('lockedCopy').textContent=copy;setService(false,'Panel access is not authorized.')}
-async function request(path,options={}){const headers={'Accept':'application/json','X-Requested-With':'ProxyManager',...(options.headers||{})};const opts={credentials:'same-origin',cache:'no-store',...options,headers};if(opts.method&&!['GET','HEAD'].includes(opts.method.toUpperCase())&&opts.body===undefined)opts.body={};if(opts.body!==undefined&&typeof opts.body!=='string'){headers['Content-Type']='application/json';opts.body=JSON.stringify(opts.body)}const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),path.endsWith('/verify-endpoint')?24000:path.endsWith('/test')?20000:12000);opts.signal=controller.signal;let response;try{response=await fetch(path,opts)}catch(err){if(err.name==='AbortError')throw new Error('The local service took too long to respond. Refresh its status.');throw new Error(`The local service is unavailable. Open HopHarbor on ${deviceName()}.`)}finally{clearTimeout(timer)}const text=await response.text();let data={};if(text){try{data=JSON.parse(text)}catch{if(response.ok)throw new Error('The local service returned an unreadable response.');data={}}}if(!response.ok){if(response.status===401||response.status===403){showLocked(data.error||`Open this panel from HopHarbor on ${deviceName()}.`);if(response.status===401&&path!=='/api/session')requestNativeRecovery('authentication')}throw new Error(typeof data.error==='string'?data.error:typeof data.error?.message==='string'?data.error.message:`The request failed (${response.status}).`)}return data}
+async function request(path,options={}){const headers={'Accept':'application/json','X-Requested-With':'ProxyManager',...(options.headers||{})};const opts={credentials:'same-origin',cache:'no-store',...options,headers};if(opts.method&&!['GET','HEAD'].includes(opts.method.toUpperCase())&&opts.body===undefined)opts.body={};if(opts.body!==undefined&&typeof opts.body!=='string'){headers['Content-Type']='application/json';opts.body=JSON.stringify(opts.body)}const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),path.endsWith('/verify-endpoint')?26000:opts.method==='PUT'&&path.startsWith('/api/servers/')?90000:path.endsWith('/test')?20000:12000);opts.signal=controller.signal;let response;try{response=await fetch(path,opts)}catch(err){if(err.name==='AbortError')throw new Error('The local service took too long to respond. Refresh its status.');throw new Error(`The local service is unavailable. Open HopHarbor on ${deviceName()}.`)}finally{clearTimeout(timer)}const text=await response.text();let data={};if(text){try{data=JSON.parse(text)}catch{if(response.ok)throw new Error('The local service returned an unreadable response.');data={}}}if(!response.ok){if(response.status===401||response.status===403){showLocked(data.error||`Open this panel from HopHarbor on ${deviceName()}.`);if(response.status===401&&path!=='/api/session')requestNativeRecovery('authentication')}throw new Error(typeof data.error==='string'?data.error:typeof data.error?.message==='string'?data.error.message:`The request failed (${response.status}).`)}return data}
 function setService(connected,message){$('serviceDot').classList.toggle('offline',!connected);$('footerDot').classList.toggle('offline',!connected);$('serviceLabel').textContent=connected?'Online':'Offline';$('serviceLabel').title=connected?'Local service online':'Local service unavailable';renderUpdatesSummary();$('serviceBanner').hidden=connected||!authorized;if(!connected&&authorized)$('serviceBannerText').textContent=message||'Cannot reach the local service.'}
 async function refresh(force=false){if(!authorized)return;if(refreshInFlight&&!force)return;const sequence=++refreshSequence;refreshInFlight=true;$('refreshButton').disabled=true;try{const data=await request('/api/state');if(sequence!==refreshSequence)return;for(const key of ['servers','tunnels','logs'])state[key]=Array.isArray(data[key])?data[key]:[];state.service=data.service||{};state.migration=data.migration||{};loaded=true;lastSuccess=new Date();setService(true);render();if(!nativeReadySent&&postNativePanelMessage({action:'ready'}))nativeReadySent=true}catch(err){if(sequence===refreshSequence)setService(false,errorMessage(err))}finally{if(sequence===refreshSequence){refreshInFlight=false;$('refreshButton').disabled=false}}}
-function goView(view){if(!titles[view])return;currentView=view;for(const n of document.querySelectorAll('.view'))n.hidden=n.id!==`view-${view}`;for(const n of document.querySelectorAll('.nav-button')){const active=n.dataset.view===view;n.classList.toggle('active',active);if(active)n.setAttribute('aria-current','page');else n.removeAttribute('aria-current')}$('pageTitle').textContent=titles[view][0];$('pageSubtitle').textContent=titles[view][1];$('primaryActionText').textContent=view==='servers'?'New session':'New forwarding';$('primaryAction').hidden=view==='logs';if(loaded)render()}
+// The authenticated panel sends only placement, appearance and saved session IDs.
+// Terminal data stays in the separate, offline WebKit view in this same window.
+function hasTerminal() {
+  return window.HopHarborNativeTerminal === true && state.service.platform === 'darwin';
+}
+let sentLayout = '';
+function syncTerminalLayout(force = false) {
+  if (!hasTerminal() && !sentLayout) return;
+  const visible = currentView === 'terminal' && hasTerminal() && loaded && authorized &&
+    !activePopover && !$('updatesPanel').classList.contains('updates-open') &&
+    !document.querySelector('dialog[open]') && $('lockedScreen').hidden;
+  if (!visible) {
+    if (sentLayout) postNativePanelMessage({action:'terminalLayout', visible:false});
+    sentLayout = '';
+    return;
+  }
+  const rect = $('view-terminal').getBoundingClientRect();
+  const message = {
+    action:'terminalLayout', visible:true, x:Math.round(rect.left), y:Math.round(rect.top),
+    width:Math.round(rect.width), height:Math.round(rect.height), theme:document.documentElement.dataset.theme
+  };
+  if (!message.width || !message.height) return;
+  const key = JSON.stringify(message);
+  if ((force || key !== sentLayout) && postNativePanelMessage(message)) sentLayout = key;
+}
+if (window.HopHarborNativeTerminal === true) {
+  window.hopTerminalPanel = Object.freeze({
+    show() { goView('terminal') },
+    count(n) {
+      if (!Number.isInteger(n) || n < 0 || n > 8) return;
+      $('navTerminalCount').textContent = String(n);
+      $('navTerminalCount').hidden = n === 0;
+      const name = n ? 'Terminal · ' + n + (n === 1 ? ' tab' : ' tabs') : 'Terminal';
+      $('terminalNav').title = name;
+      $('terminalNav').setAttribute('aria-label', name);
+    },
+    expand(expanded) {
+      if (currentView !== 'terminal' || typeof expanded !== 'boolean') return;
+      document.body.classList.toggle('terminal-expanded', expanded);
+      syncTerminalLayout();
+    }
+  });
+  const geometry = new ResizeObserver(() => syncTerminalLayout());
+  geometry.observe($('view-terminal'));
+  const overlay = new MutationObserver(() => syncTerminalLayout());
+  for (const node of document.querySelectorAll('dialog,.context-popover,#lockedScreen,#updatesPanel')) {
+    overlay.observe(node, {attributes:true, attributeFilter:['hidden','open','class']});
+  }
+  overlay.observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']});
+}
+function goView(view) {
+  if (!titles[view] || (view === 'terminal' && !(hasTerminal() && authorized && loaded))) return;
+  const terminal = view === 'terminal';
+  if (terminal) {
+    closePopover();
+    closeUpdates();
+  }
+  currentView = view;
+  document.body.classList.toggle('terminal-open', terminal);
+  if (!terminal) document.body.classList.remove('terminal-expanded');
+  for (const n of document.querySelectorAll('.view')) n.hidden = n.id !== 'view-' + view;
+  for (const n of document.querySelectorAll('.nav-button')) {
+    const active = n.dataset.view === view;
+    n.classList.toggle('active',active);
+    if (active) n.setAttribute('aria-current','page');
+    else n.removeAttribute('aria-current');
+  }
+  $('pageTitle').textContent=titles[view][0];
+  $('pageSubtitle').textContent=titles[view][1];
+  $('primaryActionText').textContent=view==='servers'?'New session':'New forwarding';
+  $('primaryAction').hidden=view==='logs' || terminal;
+  if (loaded) render();
+  syncTerminalLayout(terminal);
+}
 function emptyState(title,copy,action,label,symbol='tunnel'){const box=el('div','empty-state');children(box,children(el('div','empty-symbol'),icon(symbol)),el('h3','',title),el('p','',copy));if(action){const b=children(el('button','button soft'),icon('plus'),el('span','',label));b.type='button';b.addEventListener('click',action);box.append(b)}return box}
 function statusBadge(t){const cls=t.status==='connected'?'running':t.status==='error'?'error':['starting','degraded'].includes(t.status)?'connecting':'stopped';return children(el('span',`badge ${cls}`),el('span','status-dot'),el('span','',statusText[t.status]||'Unknown'))}
 function actionButton(label,symbol,action,id,cls='button small'){const b=children(el('button',cls),symbol?icon(symbol):null,label?el('span','',label):null);b.type='button';b.dataset.action=action;b.dataset.id=String(id);if(!label){b.title=action.startsWith('edit')?'Edit':action.startsWith('delete')?'Delete':action==='test'?'Test traffic':'Reconnect';b.setAttribute('aria-label',b.title)}return b}
@@ -408,9 +481,13 @@ function renderServers(){
     const text=children(el('div','session-name-block'),title,el('div','secondary-text mono',`${s.host}:${s.port}`));
     children(head,sessionStatusSymbol(s,'sessions'),children(el('div','session-heading'),text));
     const tools=el('div','server-card-tools');
-    const edit=actionButton('','edit','edit-server',s.id,'icon-button');edit.setAttribute('aria-label',`Edit session ${s.name||'Unnamed session'}`);edit.disabled=serverInUse(s.id,true)||pending;if(edit.disabled)edit.title='Disconnect dependent forwarding before editing this session.';
+    const edit=actionButton('','edit','edit-server',s.id,'icon-button');edit.setAttribute('aria-label',`Edit session ${s.name||'Unnamed session'}`);edit.disabled=pending;
     const remove=actionButton('','trash','delete-server',s.id,'icon-button delete');remove.setAttribute('aria-label',`Delete session ${s.name||'Unnamed session'}`);remove.disabled=serverInUse(s.id)||state.servers.some(x=>String(x.jump_id)===String(s.id))||pending;if(remove.disabled)remove.title='This session is used by forwarding or by another session as a firewall.';
-    children(tools,edit,remove);head.append(tools);
+    const duplicate=actionButton('','duplicate','duplicate-server',s.id,'icon-button');duplicate.setAttribute('aria-label',`Duplicate session ${s.name||'Unnamed session'}`);duplicate.title='Duplicate session';duplicate.disabled=pending;
+    const terminal=authorized&&state.service.platform==='darwin'&&window.HopHarborNativeTerminal===true
+      ?actionButton('','terminal','open-terminal',s.id,'icon-button'):null;
+    if(terminal){terminal.title='Open in Terminal';terminal.setAttribute('aria-label','Open in Terminal');terminal.disabled=pending}
+    children(tools,terminal,edit,duplicate,remove);head.append(tools);
     card.append(head);
     const statusbar=el('div','session-statusbar');
     const counts=el('div','session-counts');
@@ -431,6 +508,7 @@ function renderServers(){
       button.setAttribute('aria-label',`${label} session ${s.name||'Unnamed session'}`);
       button.disabled=pending||(metrics.total?(action==='connect'?metrics.active>=metrics.total:metrics.active===0):(action==='connect'?!!s.desired_running:!s.desired_running));
       if(pending)button.setAttribute('aria-busy','true');
+      if(action==='reconnect')button.title='Reconnect active connections only. Stopped forwarding stays stopped.';
       controls.append(button);
     }
     const controlGroup=children(el('div','session-control-group'),controls,el('p','session-control-note',metrics.total?'Controls apply to this session’s port forwarding.':'Connect an authenticated SSH session without a local port or shell.'));
@@ -480,6 +558,7 @@ function renderLogs(){const logs=sortedLogs();const recent=$('recentActivity');i
 function deviceName(){return ['linux','win32'].includes(window.HopHarborPlatform||state?.service?.platform)?'this computer':'this Mac'}
 function credentialStore(){return state?.service?.credential_store||(window.HopHarborPlatform==='win32'?'Windows Credential Manager':window.HopHarborPlatform==='linux'?'GNOME Keyring':'Keychain')}
 function renderPlatform(){
+  $('terminalNav').hidden = !hasTerminal();
   const device=deviceName(),store=credentialStore();
   $('managedDevice').textContent=`Managed on ${device}.`;
   $('forwardingDevice').textContent=`Connection configurations on ${device}`;
@@ -488,7 +567,7 @@ function renderPlatform(){
   $('credentialNote').textContent=`Passwords you enter are saved securely in ${store==='Keychain'?'macOS Keychain':store}. Saved passwords are never displayed here.`;
   if($('lockedScreen').hidden)$('lockedCopy').textContent=`Open this panel from HopHarbor on ${device} to sign in securely.`;
 }
-function render(){renderPlatform();const focused=document.activeElement;const colorFocus=focused?.dataset.colorSession||focused?.dataset.statusSession?focused.id:null;const focusInfo=focused&&focused.dataset.action?{action:focused.dataset.action,id:focused.dataset.id,container:focused.closest('#dashboardTunnels,#allTunnels,#serverGrid')?.id}:null;const active=state.tunnels.filter(t=>['connected','degraded'].includes(t.status)).length;const errors=state.tunnels.filter(t=>t.status==='error').length;const starting=state.tunnels.filter(t=>t.status==='starting').length;$('metricActive').textContent=num(active);$('metricTunnels').textContent=num(state.tunnels.length);$('metricServers').textContent=num(state.servers.length);$('navTunnelCount').textContent=num(state.tunnels.length);$('metricActiveFoot').textContent=errors?`${num(errors)} forwarding configuration${errors===1?' needs':'s need'} attention`:starting?`${num(starting)} connecting`:'SSH connection status';$('metricServersFoot').textContent=state.servers.length?'Connection settings and firewalls':'Add a session to get started';$('lastUpdated').textContent=lastSuccess?`Updated at ${timeText(lastSuccess)}`:'Loading status...';const appInfo=window.HopHarborNativeVersion||state.service;$('appVersion').textContent=`v${String(appInfo.version||'1.4.3').replace(/^v/i,'').slice(0,32)} · build ${String(appInfo.build??16).slice(0,16)}`;renderUpdatesSummary();const migration=state.migration;$('migrationBanner').hidden=setupNoteDismissed||!migration.message||migration.phase==='complete';$('migrationTitle').textContent=migration.phase==='testing'?'Testing mode · ':'Migration status · ';$('migrationText').textContent=migration.message||'';renderTunnels();renderServers();renderLogs();renderRelease();if(colorFocus)$(colorFocus)?.focus({preventScroll:true});if(focusInfo&&focusInfo.container){const replacement=Array.from($(focusInfo.container).querySelectorAll('button[data-action]')).find(b=>b.dataset.action===focusInfo.action&&b.dataset.id===focusInfo.id&&!b.disabled);if(replacement)replacement.focus({preventScroll:true})}}
+function render(){renderPlatform();const focused=document.activeElement;const colorFocus=focused?.dataset.colorSession||focused?.dataset.statusSession?focused.id:null;const focusInfo=focused&&focused.dataset.action?{action:focused.dataset.action,id:focused.dataset.id,container:focused.closest('#dashboardTunnels,#allTunnels,#serverGrid')?.id}:null;const active=state.tunnels.filter(t=>['connected','degraded'].includes(t.status)).length;const errors=state.tunnels.filter(t=>t.status==='error').length;const starting=state.tunnels.filter(t=>t.status==='starting').length;$('metricActive').textContent=num(active);$('metricTunnels').textContent=num(state.tunnels.length);$('metricServers').textContent=num(state.servers.length);$('navTunnelCount').textContent=num(state.tunnels.length);$('metricActiveFoot').textContent=errors?`${num(errors)} forwarding configuration${errors===1?' needs':'s need'} attention`:starting?`${num(starting)} connecting`:'SSH connection status';$('metricServersFoot').textContent=state.servers.length?'Connection settings and firewalls':'Add a session to get started';$('lastUpdated').textContent=lastSuccess?`Updated at ${timeText(lastSuccess)}`:'Loading status...';const appInfo=window.HopHarborNativeVersion||state.service;$('appVersion').textContent=`v${String(appInfo.version||'1.4.4').replace(/^v/i,'').slice(0,32)} · build ${String(appInfo.build??17).slice(0,16)}`;renderUpdatesSummary();const migration=state.migration;$('migrationBanner').hidden=setupNoteDismissed||!migration.message||migration.phase==='complete';$('migrationTitle').textContent=migration.phase==='testing'?'Testing mode · ':'Migration status · ';$('migrationText').textContent=migration.message||'';if(currentView!=='terminal'){renderTunnels();renderServers();renderLogs()}renderRelease();if(colorFocus)$(colorFocus)?.focus({preventScroll:true});if(focusInfo&&focusInfo.container){const replacement=Array.from($(focusInfo.container).querySelectorAll('button[data-action]')).find(b=>b.dataset.action===focusInfo.action&&b.dataset.id===focusInfo.id&&!b.disabled);if(replacement)replacement.focus({preventScroll:true})}}
 function toast(message,error=false){const n=children(el('div',`toast${error?' error':''}`),icon(error?'warning':'check'),el('span','',String(message).slice(0,350)));$('toastRegion').append(n);setTimeout(()=>n.remove(),error?8000:4500)}
 async function confirmDelete(title,message,confirmLabel='Delete'){const d=$('confirmDialog');$('confirmTitle').textContent=title;$('confirmCopy').textContent=message;$('confirmYes').textContent=confirmLabel;d.showModal();return new Promise(resolve=>{let finished=false;const finish=value=>{if(finished)return;finished=true;d.close();$('confirmYes').onclick=null;$('confirmNo').onclick=null;$('confirmClose').onclick=null;d.oncancel=null;resolve(value)};$('confirmYes').onclick=()=>finish(true);$('confirmNo').onclick=()=>finish(false);$('confirmClose').onclick=()=>finish(false);d.oncancel=e=>{e.preventDefault();finish(false)}})}
 async function tunnelAction(action,id){const t=state.tunnels.find(t=>String(t.id)===String(id));if(!t)return;if(action==='copy'){const address=`127.0.0.1:${t.local_port}`;try{await navigator.clipboard.writeText(address);toast('Local endpoint copied.')}catch{toast(address)}return}if(action==='edit'){if(isRunning(t)){toast('Disconnect this forwarding before editing.',true);return}openTunnel(t);return}if(busy.has(String(id)))return;if(action==='delete'&&!await confirmDelete('Delete forwarding',`Delete forwarding "${t.name}"? The saved session will remain available.`))return;busy.add(String(id));renderTunnels();try{const result=await request(`/api/tunnels/${encodeURIComponent(id)}${action==='delete'?'':`/${action}`}`,{method:action==='delete'?'DELETE':'POST',body:{}});if(action==='test')toast(result.message||'Traffic test finished.',!result.ok);else toast(action==='delete'?'Forwarding deleted.':action==='start'?'Connection requested.':action==='stop'?'Disconnection requested.':'Reconnection requested.');await refresh(true)}catch(err){toast(errorMessage(err),true)}finally{busy.delete(String(id));renderTunnels()}}
@@ -510,43 +589,152 @@ async function sessionConnectionAction(action,id){
   }catch(err){toast(errorMessage(err),true)}
   finally{sessionBusy.delete(String(id));for(const t of own)busy.delete(String(t.id));renderServers();renderTunnels()}
 }
-async function serverAction(action,id){const s=serverById(id);if(!s)return;if(['connect-session','disconnect-session','reconnect-session'].includes(action))return sessionConnectionAction(action.replace('-session',''),id);if(action==='edit-server'){openServer(s);return}if(!await confirmDelete('Delete session',`Delete the saved session "${s.name}"?`))return;try{await request(`/api/servers/${encodeURIComponent(id)}`,{method:'DELETE'});toast('Session deleted.');await refresh(true)}catch(err){toast(errorMessage(err),true)}}
+async function serverAction(action,id){const s=serverById(id);if(!s)return;if(['connect-session','disconnect-session','reconnect-session'].includes(action))return sessionConnectionAction(action.replace('-session',''),id);if(action==='open-terminal'){if(authorized && hasTerminal()){goView('terminal');postNativePanelMessage({action:'openTerminal',serverId:String(s.id)})};return}if(action==='edit-server'){openServer(s);return}if(action==='duplicate-server'){openServer(s,true);return}if(!await confirmDelete('Delete session',`Delete the saved session "${s.name}"?`))return;try{await request(`/api/servers/${encodeURIComponent(id)}`,{method:'DELETE'});toast('Session deleted.');await refresh(true)}catch(err){toast(errorMessage(err),true)}}
 function option(value,label){const n=el('option','',label);n.value=String(value??'');return n}
 function field(form,name){return form.elements.namedItem(name)}
-function openServer(server=null){const form=$('serverForm');form.reset();clearSensitiveFields();form.dataset.hasPassword=server?.has_password?'true':'false';form.dataset.hasKeyPassphrase=server?.has_key_passphrase?'true':'false';$('serverFormError').textContent='';$('serverDialogTitle').textContent=server?'Edit session':'New session';field(form,'id').value=server?.id||'';field(form,'name').value=server?.name||'';field(form,'color').value=server?sessionColor(server):newSessionColor();field(form,'host').value=server?.host||'';field(form,'port').value=server?.port||22;field(form,'username').value=server?.username||'';field(form,'keepalive_interval').value=server?.keepalive_interval??30;field(form,'keepalive_count').value=server?.keepalive_count??3;const identity=server?server.identity_file||'':state.service.default_identity_file||state.servers.find(s=>s.identity_file)?.identity_file||'';field(form,'identity_file').value=identity;field(form,'auth_mode').value=server?authMode(server):identity?'key':'agent';const choices=[option('','None'),...state.servers.filter(s=>String(s.id)!==String(server?.id)).map(s=>option(s.id,s.name))];field(form,'jump_id').replaceChildren(...choices);field(form,'jump_id').value=server?.jump_id||'';form.dataset.originalHost=server?.host||'';form.dataset.originalPort=String(server?.port||22);form.dataset.originalTrusted=server?.host_key_trusted?'true':'false';delete form.dataset.trustTicket;$('verifyEndpoint').hidden=!server?.host_key_trusted; $('hostKeyHelp').textContent=server?.host_key_trusted?'The saved endpoint is verified. Changing Hostname or Port requires verification before saving.':'Obtain the trusted host public key from the server administrator. This is separate from your login key.';$('serverDialog').querySelectorAll('details').forEach(details=>details.open=false);updateAuthForm();$('serverDialog').showModal();$('serverName').focus({preventScroll:true});$('serverDialog').querySelector('.modal-body').scrollTop=0}
-function updateAuthForm(){const form=$('serverForm');const mode=field(form,'auth_mode').value;const useKey=['key','key_password'].includes(mode);const usePassword=['password','key_password'].includes(mode);$('identityField').hidden=!useKey;$('keyPassphraseField').hidden=!useKey;$('passwordField').hidden=!usePassword;field(form,'identity_file').required=false;field(form,'password').required=false;field(form,'key_passphrase').required=false;if(!useKey)field(form,'key_passphrase').value='';if(!usePassword)field(form,'password').value='';const hasPassword=form.dataset.hasPassword==='true';const hasKeyPassphrase=form.dataset.hasKeyPassphrase==='true';field(form,'password').placeholder=hasPassword?'Leave blank to keep the saved password':'You can add this later';$('passwordHelp').textContent=hasPassword?`A password is saved in ${credentialStore()}. Leave this field blank to keep it.`:'No password is saved for this session. You can add it later.';field(form,'key_passphrase').placeholder=hasKeyPassphrase?'Leave blank to keep the saved passphrase':'Leave blank if the key is not encrypted';$('keyPassphraseHelp').textContent=hasKeyPassphrase?`A key passphrase is saved securely in ${credentialStore()} and is never displayed here.`:'Needed only for an encrypted private key. You can add it later.'}
+function duplicateSessionName(name){
+  const used=new Set(state.servers.map(s=>String(s.name||'').toLowerCase()));
+  const base=String(name||'Session');
+  let index=1,suffix;
+  do{suffix=index===1?' Copy':` Copy ${index}`;index++}while(used.has((base.slice(0,80-suffix.length)+suffix).toLowerCase()));
+  return base.slice(0,80-suffix.length)+suffix;
+}
+function openServer(server=null,duplicate=false){
+  const form=$('serverForm');
+  form.reset();clearSensitiveFields();
+  form.dataset.duplicate=duplicate?'true':'false';
+  form.dataset.duplicateNeedsIdentity=duplicate&&server?.identity_required?'true':'false';
+  form.dataset.hasPassword=!duplicate&&server?.has_password?'true':'false';
+  form.dataset.hasKeyPassphrase=!duplicate&&server?.has_key_passphrase?'true':'false';
+  $('serverFormError').textContent='';
+  $('serverDialogTitle').textContent=duplicate?'Duplicate session':server?'Edit session':'New session';
+  $('duplicateSessionHelp').hidden=!duplicate;
+  field(form,'id').value=duplicate?'':server?.id||'';
+  field(form,'name').value=duplicate?duplicateSessionName(server?.name):server?.name||'';
+  field(form,'color').value=server?sessionColor(server):newSessionColor();
+  field(form,'host').value=server?.host||'';
+  field(form,'port').value=server?.port||22;
+  field(form,'username').value=server?.username||'';
+  field(form,'keepalive_interval').value=server?.keepalive_interval??30;
+  field(form,'keepalive_count').value=server?.keepalive_count??3;
+  const identity=server?server.identity_file||'':state.service.default_identity_file||state.servers.find(s=>s.identity_file)?.identity_file||'';
+  field(form,'identity_file').value=identity;
+  field(form,'auth_mode').value=server?authMode(server):identity?'key':'agent';
+  const choices=[option('','None'),...state.servers.filter(s=>duplicate||String(s.id)!==String(server?.id)).map(s=>option(s.id,s.name))];
+  field(form,'jump_id').replaceChildren(...choices);field(form,'jump_id').value=server?.jump_id||'';
+  form.dataset.originalHost=duplicate?'':server?.host||'';
+  form.dataset.originalPort=duplicate?'':String(server?.port||22);
+  form.dataset.originalTrusted=!duplicate&&server?.host_key_trusted?'true':'false';
+  endpointEditGeneration++;$('saveServerButton').disabled=false;$('saveServerButton').textContent='Save session';
+  updateEndpointHelp();
+  $('serverDialog').querySelectorAll('details').forEach(details=>details.open=false);
+  updateAuthForm();$('serverDialog').showModal();$('serverName').focus({preventScroll:true});$('serverDialog').querySelector('.modal-body').scrollTop=0;
+}
+function updateAuthForm(){const form=$('serverForm');const mode=field(form,'auth_mode').value;const useKey=['key','key_password'].includes(mode);const usePassword=['password','key_password'].includes(mode);$('identityField').hidden=!useKey;$('keyPassphraseField').hidden=!useKey;$('passwordField').hidden=!usePassword;field(form,'identity_file').required=false;field(form,'password').required=false;field(form,'key_passphrase').required=false;if(!useKey)field(form,'key_passphrase').value='';if(!usePassword)field(form,'password').value='';const hasPassword=form.dataset.hasPassword==='true';const hasKeyPassphrase=form.dataset.hasKeyPassphrase==='true';const duplicate=form.dataset.duplicate==='true';field(form,'password').placeholder=hasPassword?'Leave blank to keep the saved password':'You can add this later';$('passwordHelp').textContent=hasPassword?`A password is saved in ${credentialStore()}. Leave this field blank to keep it.`:duplicate?'Enter the password for this copy if its authentication requires one. The source password is not copied.':'No password is saved for this session. You can add it later.';field(form,'key_passphrase').placeholder=hasKeyPassphrase?'Leave blank to keep the saved passphrase':'Leave blank if the key is not encrypted';$('keyPassphraseHelp').textContent=hasKeyPassphrase?`A key passphrase is saved securely in ${credentialStore()} and is never displayed here.`:duplicate?'Enter the passphrase for this copy if the private key is encrypted. The source passphrase is not copied.':'Needed only for an encrypted private key. You can add it later.'}
 function openTunnel(tunnel=null,serverId=null){if(!state.servers.length){toast('Add a session first.');openServer();return}const form=$('tunnelForm');form.reset();$('tunnelFormError').textContent='';$('tunnelDialogTitle').textContent=tunnel?'Edit forwarding':'New forwarding';field(form,'id').value=tunnel?.id||'';field(form,'name').value=tunnel?.name||'';field(form,'kind').value=tunnel?.kind||'socks';field(form,'server_id').replaceChildren(...state.servers.map(s=>option(s.id,s.name)));field(form,'server_id').value=tunnel?.server_id||serverId||state.servers[0].id;field(form,'local_port').value=tunnel?.local_port||'';field(form,'remote_host').value=tunnel?.remote_host||'127.0.0.1';field(form,'remote_port').value=tunnel?.remote_port||'';field(form,'pool_size').value=tunnel?.pool_size||1;field(form,'autostart').checked=!!tunnel?.autostart;updateTunnelForm();$('tunnelDialog').showModal();$('tunnelName').focus({preventScroll:true});$('tunnelDialog').querySelector('.modal-body').scrollTop=0}
 function updateTunnelForm(){const form=$('tunnelForm');const kind=field(form,'kind').value;const local=kind==='local';$('tunnelTargetHostField').hidden=!local;$('tunnelTargetPortField').hidden=!local;field(form,'remote_host').required=local;field(form,'remote_port').required=local;const notes={socks:'Creates a local SOCKS5 proxy on 127.0.0.1. Save the configuration, then choose Connect when ready.',http:'Creates a local HTTP proxy through SSH on 127.0.0.1. Save the configuration, then choose Connect when ready.',local:'Forwards a local TCP port through SSH. The destination must be reachable from the SSH host. Saving does not connect.'};$('tunnelFormHelp').textContent=notes[kind]||notes.socks}
 function validatePort(value,min=1){return Number.isInteger(Number(value))&&Number(value)>=min&&Number(value)<=65535}
 function validateHost(value){return /^[A-Za-z0-9_.:\[\]-]+$/.test(value)&&value.length<=253&&!value.startsWith('-')}
-async function saveServer(event){event.preventDefault();const form=$('serverForm');if(!form.reportValidity())return;const id=field(form,'id').value;const data={name:field(form,'name').value.trim(),color:field(form,'color').value,host:field(form,'host').value.trim(),port:Number(field(form,'port').value),username:field(form,'username').value.trim(),auth_mode:field(form,'auth_mode').value,identity_file:['key','key_password'].includes(field(form,'auth_mode').value)?field(form,'identity_file').value.trim():'',jump_id:field(form,'jump_id').value||null,keepalive_interval:Number(field(form,'keepalive_interval').value),keepalive_count:Number(field(form,'keepalive_count').value)};const password=field(form,'password').value;const keyPassphrase=field(form,'key_passphrase').value;if(['password','key_password'].includes(data.auth_mode)&&password.length)data.password=password;if(['key','key_password'].includes(data.auth_mode)&&keyPassphrase.length)data.key_passphrase=keyPassphrase;const hostKey=field(form,'host_key').value.trim();if(hostKey)data.host_key=hostKey;else if(form.dataset.trustTicket)data.trust_ticket=form.dataset.trustTicket;const error=$('serverFormError');error.textContent='';if(id&&form.dataset.originalTrusted==='true'&&(data.host!==form.dataset.originalHost||String(data.port)!==form.dataset.originalPort)&&!data.host_key&&!data.trust_ticket){error.textContent='Verify this new endpoint or enter a manually trusted host key before saving. Your saved endpoint is unchanged.';error.scrollIntoView({block:'nearest'});return}if(!data.name){error.textContent='Enter a Session Name.';return}if(!validateHost(data.host)){error.textContent='Enter a hostname or IP address. Enter the username in its own field.';return}if(!validatePort(data.port)){error.textContent='Port must be between 1 and 65535.';return}if(!data.username||/\s/.test(data.username)||data.username.startsWith('-')){error.textContent='Enter a valid SSH username without spaces.';return}if(!Number.isInteger(data.keepalive_interval)||data.keepalive_interval<0||data.keepalive_interval>600){error.textContent='Keepalive interval must be between 0 and 600 seconds.';return}if(!Number.isInteger(data.keepalive_count)||data.keepalive_count<1||data.keepalive_count>10){error.textContent='Missed replies must be between 1 and 10.';return}if(data.jump_id){let current=serverById(data.jump_id);const seen=new Set();while(current&&!seen.has(String(current.id))){if(id&&String(current.id)===String(id)){error.textContent='This Firewall creates a connection loop. Choose another session.';return}seen.add(String(current.id));current=current.jump_id?serverById(current.jump_id):null}}const button=$('saveServerButton');button.disabled=true;button.textContent='Saving...';try{await request(`/api/servers${id?`/${encodeURIComponent(id)}`:''}`,{method:id?'PUT':'POST',body:data});clearSensitiveFields();$('serverDialog').close();toast(id?'Session changes saved.':'Session added.');await refresh(true)}catch(err){error.textContent=errorMessage(err)}finally{button.disabled=false;button.textContent='Save session'}}
+function confirmEndpoint(title,message,label){
+  const dialog=$('serverDialog'),body=dialog.querySelector('.modal-body'),actions=$('serverEditActions');
+  const confirmation=$('serverEndpointConfirm'),heading=$('serverDialogTitle'),originalTitle=heading.textContent;
+  const yes=$('serverEndpointConfirmYes'),no=$('serverEndpointConfirmNo');
+  heading.textContent=title;$('serverEndpointConfirmCopy').textContent=message;yes.textContent=label;
+  body.hidden=true;actions.hidden=true;confirmation.hidden=false;no.focus();
+  return new Promise(resolve=>{
+    const finish=value=>{
+      yes.onclick=null;no.onclick=null;dialog.removeEventListener('close',closed);dialog.removeEventListener('cancel',cancelled);
+      confirmation.hidden=true;body.hidden=false;actions.hidden=false;heading.textContent=originalTitle;
+      resolve(value);
+    };
+    const closed=()=>finish(false),cancelled=event=>{event.preventDefault();finish(false)};
+    yes.onclick=()=>finish(true);no.onclick=()=>finish(false);
+    dialog.addEventListener('close',closed);dialog.addEventListener('cancel',cancelled);
+  });
+}
+function monitorEndpointReconnect(targets){
+  if(!targets?.length)return;
+  setTimeout(async()=>{
+    try{
+      const current=await request('/api/state');
+      const unresolved=targets.filter(target=>{
+        const row=(target.kind==='tunnel'?current.tunnels:current.servers).find(item=>item.id===target.id);
+        return row?.desired_running&&(target.kind==='tunnel'?row.status:row.connection_status)!=='connected';
+      });
+      if(unresolved.length)toast('Endpoint saved. Reconnection is not ready for '+unresolved.map(item=>item.name).join(', ')+'. Check connection status and logs. To restore the previous endpoint, edit its address and Save again.',true);
+    }catch{}
+  },25000);
+}
+async function saveServer(event){event.preventDefault();const form=$('serverForm');if(!form.reportValidity())return;const id=field(form,'id').value;const data={name:field(form,'name').value.trim(),color:field(form,'color').value,host:field(form,'host').value.trim(),port:Number(field(form,'port').value),username:field(form,'username').value.trim(),auth_mode:field(form,'auth_mode').value,identity_file:['key','key_password'].includes(field(form,'auth_mode').value)?field(form,'identity_file').value.trim():'',jump_id:field(form,'jump_id').value||null,keepalive_interval:Number(field(form,'keepalive_interval').value),keepalive_count:Number(field(form,'keepalive_count').value)};const password=field(form,'password').value;const keyPassphrase=field(form,'key_passphrase').value;if(['password','key_password'].includes(data.auth_mode)&&password.length)data.password=password;if(['key','key_password'].includes(data.auth_mode)&&keyPassphrase.length)data.key_passphrase=keyPassphrase;const hostKey=field(form,'host_key').value.trim();if(hostKey)data.host_key=hostKey;const error=$('serverFormError');error.textContent='';if(!data.name){error.textContent='Enter a Session Name.';return}if(!validateHost(data.host)){error.textContent='Enter a hostname or IP address. Enter the username in its own field.';return}if(!validatePort(data.port)){error.textContent='Port must be between 1 and 65535.';return}if(!data.username||/\s/.test(data.username)||data.username.startsWith('-')){error.textContent='Enter a valid SSH username without spaces.';return}if(!Number.isInteger(data.keepalive_interval)||data.keepalive_interval<0||data.keepalive_interval>600){error.textContent='Keepalive interval must be between 0 and 600 seconds.';return}if(!Number.isInteger(data.keepalive_count)||data.keepalive_count<1||data.keepalive_count>10){error.textContent='Missed replies must be between 1 and 10.';return}if(data.jump_id){let current=serverById(data.jump_id);const seen=new Set();while(current&&!seen.has(String(current.id))){if(id&&String(current.id)===String(id)){error.textContent='This Firewall creates a connection loop. Choose another session.';return}seen.add(String(current.id));current=current.jump_id?serverById(current.jump_id):null}}if(form.dataset.duplicateNeedsIdentity==='true'&&['key','key_password'].includes(data.auth_mode)&&!data.identity_file){error.textContent='Choose a local identity file for this copy, or select SSH agent authentication.';return}const button=$('saveServerButton');
+  const endpointChanged=!!id&&(data.host!==form.dataset.originalHost||String(data.port)!==form.dataset.originalPort);
+  if(button.disabled)return;
+  const generation=++endpointEditGeneration;
+  const snapshot=JSON.stringify(Array.from(form.elements).map(e=>[e.name,e.value]));
+  const current=()=>generation===endpointEditGeneration&&$('serverDialog').open&&snapshot===JSON.stringify(Array.from(form.elements).map(e=>[e.name,e.value]));
+  button.disabled=true;button.textContent=endpointChanged?'Verifying…':'Saving…';
+  try{
+    if(endpointChanged){
+      if(data.host_key){
+        if(serverInUse(id,true))throw new Error('Disconnect affected connections before manually trusting a different host key.');
+        if(!await confirmEndpoint('Trust a supplied host key?', 'Only continue if you independently obtained this public host key from the server administrator. The destination will use the supplied trust.', 'Trust and save'))return;
+        if(!current())return;
+      }else{
+        if(!form.dataset.originalTrusted||form.dataset.originalTrusted!=='true')throw new Error('The saved endpoint has no previously trusted host key. Obtain and enter an independently verified host public key.');
+        const proof=await request(`/api/servers/${encodeURIComponent(id)}/verify-endpoint`,{method:'POST',body:{host:data.host,port:data.port}});
+        if(!current())return;
+        data.trust_ticket=proof.ticket;
+        const affected=proof.affected_connections||[];
+        if(affected.length){
+          button.textContent='Waiting for confirmation…';
+          const names=affected.map(item=>item.name).join(', ');
+          if(!await confirmEndpoint('Reconnect affected connections?', `The new endpoint has proved the previously trusted SSH host key and authenticated successfully. Saving will briefly disconnect and reconnect: ${names}. This can interrupt traffic. Connections that are stopped will stay stopped.`, 'Save and reconnect'))return;
+          if(!current())return;
+          data.confirm_reconnect=true;
+        }
+      }
+    }
+    if(!current())return;
+    button.textContent='Saving…';
+    const result=await request(`/api/servers${id?`/${encodeURIComponent(id)}`:''}`,{method:id?'PUT':'POST',body:data});
+    if(!current())return;
+    clearSensitiveFields();$('serverDialog').close();
+    if(result.reconnect_errors?.length)toast('Endpoint saved. Some reconnections could not start: '+result.reconnect_errors.join('; ')+'. Check status and reconnect manually, or restore the previous address using Save.',true);
+    else if(!endpointChanged)toast(id?'Session changes saved.':'Session added.');
+    monitorEndpointReconnect(result.reconnect_targets);
+    await refresh(true);
+  }catch(err){if(current()){error.textContent=errorMessage(err);error.scrollIntoView({block:'nearest'})}}
+  finally{if(generation===endpointEditGeneration){button.disabled=false;button.textContent='Save session'}}
+}
 async function saveTunnel(event){event.preventDefault();const form=$('tunnelForm');if(!form.reportValidity())return;const id=field(form,'id').value;const kind=field(form,'kind').value;const data={name:field(form,'name').value.trim(),server_id:field(form,'server_id').value,kind,local_port:Number(field(form,'local_port').value),pool_size:Number(field(form,'pool_size').value),remote_host:kind==='local'?field(form,'remote_host').value.trim():'',remote_port:kind==='local'?Number(field(form,'remote_port').value):0,autostart:field(form,'autostart').checked};const error=$('tunnelFormError');error.textContent='';if(!data.name){error.textContent='Enter a Forwarding Name.';return}if(!validatePort(data.local_port,1024)){error.textContent='Local port must be between 1024 and 65535.';return}if(state.tunnels.some(t=>String(t.id)!==String(id)&&Number(t.local_port)===data.local_port)){error.textContent='This local port is already assigned to another forwarding configuration. Choose another port.';return}if(!serverById(data.server_id)){error.textContent='Choose a saved session.';return}if(!Number.isInteger(data.pool_size)||data.pool_size<1||data.pool_size>4){error.textContent='Choose between 1 and 4 SSH sessions.';return}if(kind==='local'&&(!validateHost(data.remote_host)||!validatePort(data.remote_port))){error.textContent='Enter a valid destination hostname and port.';return}const button=$('saveTunnelButton');button.disabled=true;button.textContent='Saving...';try{await request(`/api/tunnels${id?`/${encodeURIComponent(id)}`:''}`,{method:id?'PUT':'POST',body:data});$('tunnelDialog').close();toast(id?'Forwarding changes saved.':'Forwarding added.');await refresh(true)}catch(err){error.textContent=errorMessage(err)}finally{button.disabled=false;button.textContent='Save forwarding'}}
 for(const n of document.querySelectorAll('[data-view]'))n.addEventListener('click',()=>goView(n.dataset.view));for(const n of document.querySelectorAll('[data-go-view]'))n.addEventListener('click',()=>goView(n.dataset.goView));for(const n of document.querySelectorAll('[data-close-dialog]'))n.addEventListener('click',()=>$(n.dataset.closeDialog).close());$('primaryAction').addEventListener('click',()=>currentView==='servers'?openServer():openTunnel());$('refreshButton').addEventListener('click',()=>refresh(true));$('retryButton').addEventListener('click',()=>refresh(true));$('lockedRetry').addEventListener('click',retryLockedPanel);$('tunnelSearch').addEventListener('input',renderTunnels);$('sessionSearch').addEventListener('input',renderServers);$('logSearch').addEventListener('input',renderLogs);$('serverAuth').addEventListener('change',updateAuthForm);$('serverDialog').addEventListener('close',clearSensitiveFields);document.querySelectorAll('input[name="kind"]').forEach(n=>n.addEventListener('change',updateTunnelForm));$('serverForm').addEventListener('submit',saveServer);$('tunnelForm').addEventListener('submit',saveTunnel);for(const id of ['dashboardTunnels','allTunnels'])$(id).addEventListener('click',event=>{const button=event.target.closest('button[data-action]');if(button&&!button.disabled){if(button.dataset.action==='add-forwarding')openTunnel(null,button.dataset.id);else tunnelAction(button.dataset.action,button.dataset.id)}});$('serverGrid').addEventListener('click',event=>{const button=event.target.closest('button[data-action]');if(button&&!button.disabled)serverAction(button.dataset.action,button.dataset.id)});document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh(true)});setInterval(()=>{if(!document.hidden&&authorized)refresh()},5000);
 async function bootstrap(){const parameters=new URLSearchParams(location.hash.slice(1));const token=parameters.get('token');if(token){history.replaceState(null,'',location.pathname+location.search);try{await request('/api/session',{method:'POST',body:{token}});authorized=true;$('lockedScreen').hidden=true}catch(err){showLocked(errorMessage(err));return}}await refresh(true)}
 renderPlatform();
 bootstrap();
 
-// Proof tickets belong to an exact editor snapshot. Late replies never restore
-// trust after another field edit, cancellation, or opening a different session.
+// A verification belongs to the exact form that was submitted. Editing or
+// closing the dialog invalidates the pending reply before it can save.
 let endpointEditGeneration=0;
-function endpointEdited(){
-  endpointEditGeneration++;const form=$('serverForm');delete form.dataset.trustTicket;
+function updateEndpointHelp(){
+  const form=$('serverForm');
+  const isExisting=!!field(form,'id').value;
   const changed=field(form,'host').value.trim()!==form.dataset.originalHost||String(Number(field(form,'port').value))!==form.dataset.originalPort;
-  $('hostKeyHelp').textContent=changed?'This endpoint is unverified. Check it with the previous trusted key, or enter a host key obtained from a trusted source.':form.dataset.originalTrusted==='true'?'The saved endpoint has a trusted key.':'Obtain the trusted host public key from the server administrator.';
+  if(form.dataset.duplicate==='true'){
+    $('hostKeyHelp').textContent='The copy uses existing host trust only for its exact hostname and port. A different endpoint needs its own independently verified host key.';
+  }else if(isExisting&&changed){
+    $('hostKeyHelp').textContent='Save checks the new endpoint using the previously trusted host key. A different or unknown key requires independently verified trust.';
+  }else{
+    $('hostKeyHelp').textContent=form.dataset.originalTrusted==='true'?'Save automatically checks the previously trusted host key when the endpoint changes.':'Obtain the trusted host public key from the server administrator. This is separate from your login key.';
+  }
+}
+function endpointEdited(){
+  endpointEditGeneration++;
+  updateEndpointHelp();
+  $('saveServerButton').disabled=false;
+  $('saveServerButton').textContent='Save session';
 }
 $('serverForm').addEventListener('input',endpointEdited);
 $('serverForm').addEventListener('change',endpointEdited);
-$('serverDialog').addEventListener('close',()=>{endpointEditGeneration++;delete $('serverForm').dataset.trustTicket});
-$('verifyEndpoint').addEventListener('click',async()=>{
-  const form=$('serverForm'),id=field(form,'id').value,generation=++endpointEditGeneration;
-  const snapshot=JSON.stringify(Array.from(form.elements).map(e=>[e.name,e.value]));
-  const button=$('verifyEndpoint');button.disabled=true;$('serverFormError').textContent='';$('hostKeyHelp').textContent='Checking strict host-key continuity and SSH authentication…';
-  try{
-    const result=await request(`/api/servers/${encodeURIComponent(id)}/verify-endpoint`,{method:'POST',body:{host:field(form,'host').value.trim(),port:Number(field(form,'port').value)}});
-    if(generation!==endpointEditGeneration||!$('serverDialog').open||snapshot!==JSON.stringify(Array.from(form.elements).map(e=>[e.name,e.value])))return;
-    form.dataset.trustTicket=result.ticket;$('hostKeyHelp').textContent=result.message;
-  }catch(error){if(generation===endpointEditGeneration)$('hostKeyHelp').textContent=errorMessage(error)}finally{button.disabled=false}
-});
+$('serverDialog').addEventListener('close',()=>{endpointEditGeneration++});
 let bulkBusy=false;
 for(const button of document.querySelectorAll('[data-bulk-scope]'))button.addEventListener('click',async()=>{
   if(bulkBusy||busy.size||sessionBusy.size)return;bulkBusy=true;
@@ -561,31 +749,107 @@ for(const button of document.querySelectorAll('[data-bulk-scope]'))button.addEve
     $('bulkDialog').showModal();await refresh(true);
   }catch(error){toast(errorMessage(error),true)}finally{bulkBusy=false;controls.forEach(b=>b.disabled=false)}
 });
-let importTicket=null;
-$('importConfig').addEventListener('click',()=>{$('configFile').value='';$('configFile').click()});
+let importTicket=null,importGeneration=0;
+function chooseConfiguration(){
+  importTicket=null;importGeneration++;
+  $('configFile').value='';$('configFile').click();
+}
+$('importConfig').addEventListener('click',chooseConfiguration);
+function detectConfiguration(text){
+  const content=text.trimStart();
+  if(content.startsWith('{')||content.startsWith('[')){
+    let value;
+    try{value=JSON.parse(content)}catch{return {type:'json',label:'JSON (invalid or incomplete)'}}
+    if(value&&typeof value==='object'&&!Array.isArray(value)&&value.format==='HopHarbor configuration')
+      return {type:'json',label:`HopHarbor JSON backup (schema version ${Number.isInteger(value.schema_version)?value.schema_version:'unknown'})`};
+    return {type:'unknown',label:'Unrecognized JSON format'};
+  }
+  if(content.startsWith('<'))return {type:'unknown',label:'Unrecognized XML format'};
+  const directives=content.split(/\r?\n/).map(line=>line.trimStart()).filter(line=>line&&!line.startsWith('#'));
+  if(directives.some(line=>/^Host(?:\s|=)/i.test(line))||
+     /^(?:Include|Match|User|Port|ServerAliveInterval|ServerAliveCountMax|IdentityFile|ProxyJump|ProxyCommand|LocalForward|DynamicForward)(?:\s|=)/i.test(directives[0]||''))
+    return {type:'openssh',label:'OpenSSH config'};
+  return {type:'unknown',label:'Unrecognized file format'};
+}
+function showImportError(message,selection){
+  importTicket=null;$('applyImport').disabled=true;$('importPreview').textContent='';
+  $('importSelection').textContent=selection;$('importError').textContent=message;
+  if(!$('importDialog').open)$('importDialog').showModal();
+}
 $('configFile').addEventListener('change',async event=>{
-  importTicket=null;const file=event.target.files?.[0];if(!file)return;
+  const file=event.target.files?.[0];if(!file)return;
+  const generation=++importGeneration;
+  let selection=`File: ${file.name}\nFormat: Detecting…`;
+  importTicket=null;$('applyImport').disabled=true;
+  $('importSelection').textContent=selection;$('importError').textContent='';
+  $('importPreview').textContent='Checking file…';$('importDialog').showModal();
   try{
     if(file.size>262144)throw new Error('Configuration files must be 256 KiB or smaller.');
-    const result=await request('/api/config/preview',{method:'POST',body:JSON.parse(await file.text())});
-    importTicket=result.ticket;$('importError').textContent='';
-    $('importPreview').textContent=`File: ${file.name}\n\n`+JSON.stringify(result.summary,null,2)+'\n\n'+result.warnings.join('\n')+'\n\n'+(result.changes||[]).join('\n');
-    $('importDialog').showModal();
-  }catch(error){toast(errorMessage(error),true)}
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+    if(generation!==importGeneration)return;
+    const detected=detectConfiguration(text);
+    selection=`File: ${file.name}\nFormat: ${detected.label}`;
+    $('importSelection').textContent=selection;
+    if(detected.type==='unknown')throw new Error('Unsupported file format. Choose a HopHarbor JSON v1 backup or an OpenSSH config. RDM exports are not supported.');
+    // Preserve the original JSON text so the controller can reject duplicate keys.
+    const body=detected.type==='json'?text:{text};
+    const result=await request(detected.type==='json'?'/api/config/preview':'/api/config/preview-openssh',{method:'POST',body,headers:{'Content-Type':'application/json'}});
+    if(generation!==importGeneration)return;
+    importTicket=result.ticket;
+    const summary=result.summary;
+    const report=$('importPreview');
+    report.replaceChildren(el('p','',`Sessions to add: ${summary.sessions_added}\nForwards to add: ${summary.forwards_added}\nAlready imported: ${summary.skipped}`));
+    const warnings=el('ul');for(const warning of result.warnings)warnings.append(el('li','',warning));
+    report.append(el('h3','','Limits and safety'),warnings);
+    if(result.changes?.length){
+      const entries=el('ul');for(const change of result.changes)entries.append(el('li','',change));
+      report.append(el('h3','','Entries to add'),entries);
+    }
+    $('applyImport').disabled=false;
+  }catch(error){
+    if(generation===importGeneration)showImportError(error instanceof TypeError?'The file is not valid UTF-8 text. RDM and other external formats are unsupported.':errorMessage(error),selection);
+  }
 });
+$('importDialog').addEventListener('close',()=>{importGeneration++;importTicket=null});
 $('applyImport').addEventListener('click',async()=>{
-  const button=$('applyImport');button.disabled=true;
-  try{await request('/api/config/apply',{method:'POST',body:{ticket:importTicket}});importTicket=null;$('importDialog').close();toast('Configuration merged. Imported connections remain stopped.');await refresh(true)}catch(error){$('importError').textContent=errorMessage(error)}finally{button.disabled=false}
+  const button=$('applyImport');if(!importTicket)return;button.disabled=true;
+  try{await request('/api/config/apply',{method:'POST',body:{ticket:importTicket}});importTicket=null;$('importDialog').close();toast('Configuration merged. Imported connections remain stopped.');await refresh(true)}catch(error){$('importError').textContent=errorMessage(error)}finally{button.disabled=!importTicket}
 });
+function downloadFile(text,name,type){
+  const url=URL.createObjectURL(new Blob([text],{type}));
+  const link=el('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 $('exportConfig').addEventListener('click',async()=>{
   try{
     const document=await request('/api/config/export');
     if(window.webkit?.messageHandlers?.hopharborPanel||window.chrome?.webview){postNativePanelMessage({action:'exportConfiguration',document});return}
-    const url=URL.createObjectURL(new Blob([JSON.stringify(document,null,2)+'\n'],{type:'application/json'}));
-    const link=el('a');link.href=url;link.download='HopHarbor-configuration.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    downloadFile(JSON.stringify(document,null,2)+'\n','HopHarbor-configuration.json','application/json');
   }catch(error){toast(errorMessage(error),true)}
 });
-window.addEventListener('hopharbor-file-result',event=>{if(event.detail?.status==='saved')toast('Configuration exported.');else if(event.detail?.status==='error')toast('Could not save the configuration file.',true)});
+let sshExport=null;
+$('exportOpenSSH').addEventListener('click',async()=>{
+  try{
+    sshExport=await request('/api/config/export-openssh');
+    const s=sshExport.summary;
+    $('exportSSHReport').textContent=`Sessions: ${s.sessions}\nTCP / SOCKS forwards: ${s.forwards}\n\n`+sshExport.warnings.join('\n');
+    $('exportSSHError').textContent='';$('exportSSHDialog').showModal();
+  }catch(error){toast(errorMessage(error),true)}
+});
+$('saveOpenSSH').addEventListener('click',()=>{
+  if(!sshExport)return;
+  const text=sshExport.text;
+  $('exportSSHDialog').close();
+  // Only the Mac native preview implements the text export message.
+  if(state.service.platform==='darwin'&&window.webkit?.messageHandlers?.hopharborPanel){postNativePanelMessage({action:'exportOpenSSH',text});return}
+  downloadFile(text,'HopHarbor-ssh-config.conf','text/plain');
+});
+$('exportSSHDialog').addEventListener('close',()=>{sshExport=null});
+window.addEventListener('hopharbor-file-result',event=>{
+  const status=event.detail?.status;
+  if(status==='saved')toast('Configuration exported.');
+  else if(status==='error')toast('Could not save the configuration file.',true);
+  else if(status==='invalidImport')showImportError('Choose a regular file no larger than 256 KiB.','Format: Not detected');
+});
 function renderRelease() {
   $('undoImport').hidden = !state.service.import_undo_available;
   const release = state.service.release || {};
@@ -696,7 +960,7 @@ function closeUpdates(returnFocus = false) {
 
 function maybeShowReleaseNotice() {
   const version = newReleaseVersion();
-  if (!version || !loaded || !authorized || document.hidden || activePopover || document.querySelector('dialog[open]')) return;
+  if (currentView === 'terminal' || !version || !loaded || !authorized || document.hidden || activePopover || document.querySelector('dialog[open]')) return;
   if (stableVersion(releaseNoticeSeen) && !versionAfter(version, releaseNoticeSeen)) return;
   // Automatic notices never move focus, activate a window, or navigate a URL.
   openUpdates(false);

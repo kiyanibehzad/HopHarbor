@@ -147,7 +147,7 @@ class WakeRecoveryTests(unittest.TestCase):
         # Initial token, unchanged tick, one new wake, then unchanged token again.
         tokens = iter([(100, 0), (100, 0), (200, 0), (200, 0)])
         self.manager.wake_monitor = pm.WakeMonitor(reader=lambda: next(tokens))
-        self.manager.halt = SimpleNamespace(wait=mock.Mock(side_effect=[False, False, False, True]))
+        self.manager.wait_for_watch = mock.Mock(side_effect=[False, False, False, True])
         with mock.patch.object(self.manager, 'recover_after_wake', wraps=self.manager.recover_after_wake) as recover, \
                 mock.patch.object(self.manager, 'maintain_local_files'), \
                 mock.patch.object(self.manager, 'front_probe', return_value=True), \

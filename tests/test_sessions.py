@@ -83,6 +83,25 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(row['active_ssh_count'], 0)
         self.assertEqual(row['dependent_forward_count'], 1)
 
+    def test_session_reconnect_preserves_intentionally_stopped_forwarding(self):
+        manager = self.manager
+        manager.runtime = {'iran_socks': runtime(), 'socks_uk': runtime()}
+        with mock.patch.object(manager, 'start') as start, mock.patch.object(manager, 'stop') as stop:
+            result = manager.session_action('iran', 'reconnect')
+        self.assertEqual(result['summary']['requested'], 1)
+        stop.assert_called_once_with('iran_socks')
+        start.assert_called_once_with('iran_socks')
+        self.assertNotIn('iran_http', manager.runtime)
+
+    def test_session_reconnect_does_not_supersede_stopping_or_queued_runtime(self):
+        manager=self.manager
+        manager.runtime={'iran_socks':dict(runtime(),stopping=True),
+                         'iran_http':dict(runtime(),bulk_pending='synthetic')}
+        with mock.patch.object(manager,'start') as start, mock.patch.object(manager,'stop') as stop:
+            result=manager.session_action('iran','reconnect')
+        self.assertEqual(result['summary']['requested'],0)
+        stop.assert_not_called();start.assert_not_called()
+
     def test_partial_connect_failure_keeps_other_forwards_and_continues(self):
         manager = self.manager
         dependent, working = runtime(), runtime()
@@ -116,6 +135,12 @@ class SessionTests(unittest.TestCase):
             for action in ['connect', 'disconnect', 'reconnect']:
                 result = manager.session_action('iran', action)
                 self.assertTrue(result['ok'])
+            self.assertEqual(result['summary']['requested'], 0)
+            self.assertEqual(start.call_count, 1)
+            self.assertEqual(stop.call_count, 1)
+            manager.session_runtime = {'iran': {}}
+            restarted = manager.session_action('iran', 'reconnect')
+            self.assertEqual(restarted['summary']['requested'], 1)
             self.assertEqual(start.call_count, 2)
             self.assertEqual(stop.call_count, 2)
             with self.assertRaises(KeyError):
@@ -185,7 +210,7 @@ class SessionTests(unittest.TestCase):
                 gost.stop.assert_called_once()
                 for child in ssh:
                     child.stop.assert_called_once()
-                manager.halt = SimpleNamespace(wait=mock.Mock(side_effect=[False, True]))
+                manager.wait_for_watch = mock.Mock(side_effect=[False, True])
                 manager.watch()  # One synthetic monitor iteration retries stopping only.
                 gost.tick.assert_not_called()
                 for child in ssh:
