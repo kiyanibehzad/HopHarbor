@@ -506,12 +506,16 @@ function renderServers(){
     for(const [action,label,symbol]of [['connect','Connect','play'],['disconnect','Disconnect','stop'],['reconnect','Reconnect','refresh']]){
       const button=actionButton(label,symbol,`${action}-session`,s.id,`button small${action==='connect'?' soft':''}`);
       button.setAttribute('aria-label',`${label} session ${s.name||'Unnamed session'}`);
-      button.disabled=pending||(metrics.total?(action==='connect'?metrics.active>=metrics.total:metrics.active===0):(action==='connect'?!!s.desired_running:!s.desired_running));
+      const connected = metrics.active > 0 || !!s.desired_running;
+      button.disabled=pending||(action==='connect'?(metrics.total?metrics.active>=metrics.total:connected):!connected);
       if(pending)button.setAttribute('aria-busy','true');
       if(action==='reconnect')button.title='Reconnect active connections only. Stopped forwarding stays stopped.';
       controls.append(button);
     }
-    const controlGroup=children(el('div','session-control-group'),controls,el('p','session-control-note',metrics.total?'Controls apply to this session’s port forwarding.':'Connect an authenticated SSH session without a local port or shell.'));
+    const note = metrics.total && !metrics.active && s.desired_running
+      ? 'SSH only. Connect starts forwarding. Reconnect keeps forwarding stopped.'
+      : metrics.total?'Controls apply to this session’s port forwarding.':'Connect an authenticated SSH session without a local port or shell.';
+    const controlGroup=children(el('div','session-control-group'),controls,el('p','session-control-note',note));
     if(metrics.status==='error'){
       const error=metrics.own.find(t=>t.last_error)?.last_error;
       if(error){const message=el('div','session-error',String(error).slice(0,240));message.title=String(error);controlGroup.append(message)}

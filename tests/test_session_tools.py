@@ -1,5 +1,6 @@
 """Synthetic contracts for portable configuration and scoped Session controls."""
 import copy
+import base64
 import io
 import json
 from pathlib import Path
@@ -211,6 +212,21 @@ class ToolsTests(unittest.TestCase):
         return dict(child=mock.Mock(blocked=False), directory=directory,
                     path=Path(directory.name)/'control', status='connected')
 
+    def test_first_stopped_forward_keeps_standalone_reconnectable(self):
+        for bulk in (False, True):
+            with self.subTest(bulk=bulk):
+                session = self.owned_session()
+                self.manager.session_runtime = {'uk': session}
+                with mock.patch.object(self.manager, 'stop_owned_batch', return_value=[]) as stop, \
+                        mock.patch.object(self.manager, 'start_session_transport') as session_start, \
+                        mock.patch.object(self.manager, 'start') as forward_start:
+                    result = (self.manager.bulk_action('servers', 'reconnect') if bulk else
+                              self.manager.session_action('uk', 'reconnect'))
+                    self.assertEqual(result['summary'], dict(requested=1, succeeded=1, failed=0))
+                    stop.assert_called_once_with([session['child']])
+                    session_start.assert_called_once_with('uk')
+                    forward_start.assert_not_called()
+
     def test_bulk_disconnect_scope_includes_standalone_with_new_forwarding(self):
         session = self.owned_session()
         self.manager.session_runtime = {'uk': session}
@@ -400,6 +416,50 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(self.manager.config,before)
         self.assertEqual(self.manager.config_path.read_bytes(),disk)
         self.assertEqual(known.read_bytes(),pins)
+
+    def test_session_copy_cannot_add_conflicting_endpoint_trust(self):
+        def public_key(byte):
+            raw = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20' + byte * 32
+            return 'ssh-ed25519 ' + base64.b64encode(raw).decode('ascii')
+        known = self.manager.data / 'known_hosts'
+        known.write_text('192.0.2.10 ' + public_key(b'a') + '\n', encoding='utf-8')
+        before = known.read_bytes()
+        original = self.manager.server('iran')
+        duplicate = dict(original, name='Demo copy', host_key=public_key(b'b'))
+        with mock.patch.object(self.manager, 'keychain') as secrets_store:
+            with self.assertRaisesRegex(ValueError, 'different or restricted'):
+                self.manager.mutate('servers', None, dict(duplicate, password='mock-password'))
+            secrets_store.assert_not_called()
+            self.assertEqual(len(self.manager.config['servers']), 2)
+            self.manager.mutate('servers', None, dict(duplicate, host_key=public_key(b'a')))
+        self.assertEqual(known.read_bytes(), before)
+        self.assertEqual(len(self.manager.config['servers']), 3)
+
+    def test_endpoint_save_uses_explicit_utf8_for_rollback_files(self):
+        request = self.endpoint_ticket()
+        config = self.manager.data / 'ssh_config'
+        config.write_text('# مسیر\n', encoding='utf-8')
+        original_read = Path.read_text
+        def read(path, *args, **kwargs):
+            if path in (config, self.manager.data / 'known_hosts'):
+                self.assertEqual(kwargs.get('encoding'), 'utf-8')
+            return original_read(path, *args, **kwargs)
+        with mock.patch.object(Path, 'read_text', read):
+            self.manager.mutate('servers', 'iran', request)
+
+    def test_busy_proof_directory_retries_without_stopping_watcher(self):
+        busy, done = mock.Mock(), mock.Mock()
+        busy.cleanup.side_effect = [PermissionError('temporarily busy'), None]
+        self.manager.proof_runtime = {
+            key: dict(child=mock.Mock(), directory=folder, closing=True)
+            for key, folder in [('busy', busy), ('done', done)]}
+        with mock.patch.object(self.manager, 'stop_owned_batch', return_value=[]):
+            self.assertFalse(self.manager.stop_endpoint_proofs(only_closing=True))
+            self.assertEqual(list(self.manager.proof_runtime), ['busy'])
+            self.assertTrue(self.manager.stop_endpoint_proofs(only_closing=True))
+            self.assertFalse(self.manager.proof_runtime)
+        done.cleanup.assert_called_once()
+        self.assertEqual(busy.cleanup.call_count, 2)
 
     def endpoint_ticket(self):
         original = copy.deepcopy(self.manager.server('iran'))

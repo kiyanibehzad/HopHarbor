@@ -616,6 +616,10 @@ class Manager(SessionTools, ConfigurationTools):
         return ssh_path(path)
 
     @staticmethod
+    def read_private(path):
+        return read_private_text(path)
+
+    @staticmethod
     def write_private(path, text):
         write_private_text(path, text)
 
@@ -889,8 +893,11 @@ class Manager(SessionTools, ConfigurationTools):
             if action not in ('connect', 'disconnect', 'reconnect'):
                 raise KeyError('Action not found.')
             own = [t for t in self.config['tunnels'] if t['server_id'] == server_id]
-            if not own:
-                transport = getattr(self, 'session_runtime', {}).get(server_id)
+            transport = getattr(self, 'session_runtime', {}).get(server_id)
+            # A user can create a stopped forward while a standalone SSH
+            # connection is live. Reconnect must preserve that exact intent.
+            standalone = transport is not None and not any(t['id'] in self.runtime for t in own)
+            if not own or (standalone and action != 'connect'):
                 active = transport is not None and not transport.get('stopping') and not transport.get('bulk_pending')
                 if action == 'reconnect' and not active:
                     return {'ok': True, 'server_id': server_id, 'action': action, 'results': [],
@@ -926,7 +933,7 @@ class Manager(SessionTools, ConfigurationTools):
                                                   'failed': len(results) - succeeded}}
 
     def _session_runtime_state(self, server_id, tunnels, paths=None):
-        """Summarize existing forwarding runtimes; a Session has no separate transport."""
+        """Summarize forwarding and standalone SSH transports."""
         own = [t for t in tunnels if t['server_id'] == server_id]
         active = [t for t in own if t['desired_running']]
         paths = paths if paths is not None else self.firewall_paths()
@@ -1246,8 +1253,8 @@ class Manager(SessionTools, ConfigurationTools):
                 raise ValueError('Confirm disconnecting and reconnecting the affected connections before saving.')
             self.trust_proofs.pop(ident)
             known = self.data / 'known_hosts'
-            old_known = known.read_text()
-            original_ssh = (self.data / 'ssh_config').read_text()
+            old_known = self.read_private(known)
+            original_ssh = self.read_private(self.data / 'ssh_config')
             stopped = []
 
             def restore_connections(items):
@@ -1371,11 +1378,14 @@ class Manager(SessionTools, ConfigurationTools):
                     raise ValueError('Invalid host public key.')
                 host = record['host'] if record['port'] == 22 else '[%s]:%s' % (record['host'], record['port'])
                 pin = host + ' ' + key[0] + ' ' + key[1] + '\n'
-                if existing and (record['host'], record['port']) != (existing['host'], existing['port']):
-                    self.check_destination_trust(record, [' '.join(key[:2])])
+                # Endpoint pins are shared by all Sessions, including copies.
+                # A new Session must not silently extend another one's trust.
+                self.check_destination_trust(record, [' '.join(key[:2])])
+                if ' '.join(key[:2]) in self.trusted_keys(record):
+                    pin = None
             if (collection == 'servers' and not delete and existing
                     and (record['host'], record['port']) != (existing['host'], existing['port'])
-                    and not pin):
+                    and not data.get('host_key')):
                 raise ValueError('Verify the new endpoint with the previously trusted key, or enter a manually trusted host key before saving. The original endpoint is unchanged.')
             if credentials:
                 self.keychain('put', dict(credentials, server_id=record['id']))

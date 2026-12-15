@@ -211,8 +211,10 @@ class SessionTools:
             items = self.ordered_tunnels()
             tasks = [('tunnel', t['id'], t['server_id'], t['name']) for t in items]
             if scope == 'servers':
+                forwarded = {t['server_id'] for t in items
+                             if action == 'connect' or t['id'] in self.runtime}
                 tasks += [('session', s['id'], s['id'], s['name']) for s in self.config['servers']
-                          if not any(t['server_id'] == s['id'] for t in items)]
+                          if s['id'] not in forwarded]
             rank = {s['id']: i for i, s in enumerate(self.ordered_servers())}
             tasks.sort(key=lambda task: rank[task[2]])
             revision, token, selected = digest(self.config), secrets.token_hex(12), []
@@ -220,7 +222,7 @@ class SessionTools:
                 runtimes = self.runtime if kind == 'tunnel' else getattr(self, 'session_runtime', {})
                 runtime = runtimes.get(ident)
                 active = ident in runtimes
-                if (action == 'connect' and active or action == 'reconnect' and not active
+                if (action == 'connect' and active or action == 'reconnect' and (not active or runtime.get('stopping'))
                         or runtime and runtime.get('bulk_pending')):
                     continue
                 selected.append({'kind':kind, 'id':ident, 'server_id':server_id, 'name':name,
@@ -351,7 +353,7 @@ class SessionTools:
         path = self.data / 'known_hosts'
         if not path.exists():
             return result
-        for line in path.read_text().splitlines():
+        for line in self.read_private(path).splitlines():
             fields = line.split()
             if len(fields) >= 3 and endpoint(server) in fields[0].split(',') and not fields[0].startswith('@'):
                 result.append(' '.join(fields[1:3]))
@@ -359,7 +361,8 @@ class SessionTools:
 
     def endpoint_trust_revision(self):
         known = self.data / 'known_hosts'
-        return hashlib.sha256(known.read_bytes() if known.exists() else b'').hexdigest()
+        content = self.read_private(known).encode('utf-8') if known.exists() else b''
+        return hashlib.sha256(content).hexdigest()
 
     def endpoint_tasks(self, ident):
         affected = {ident}
@@ -388,7 +391,7 @@ class SessionTools:
             return
         executable = str(Path(self.ssh_executable()).with_name('ssh-keygen' + ('.exe' if os.name == 'nt' else '')))
         result = subprocess.run([executable, '-F', endpoint(candidate), '-f', str(known)],
-                                capture_output=True, text=True, timeout=3)
+                                capture_output=True, encoding='utf-8', timeout=3)
         if result.returncode not in (0, 1) or result.stderr.strip():
             raise ValueError('Could not check existing trust for the destination. No settings were changed.')
         for line in result.stdout.splitlines():
@@ -498,11 +501,17 @@ class SessionTools:
                 return True
             for _, record in records:
                 record['cancelled'] = True
-            errors = self.stop_owned_batch([r['child'] for _, r in records])
+            errors = list(self.stop_owned_batch([r['child'] for _, r in records]))
             failed = {id(child) for child, _ in errors}
             for ident, record in records:
                 if id(record['child']) not in failed:
-                    record['directory'].cleanup()
+                    try:
+                        record['directory'].cleanup()
+                    except OSError as error:
+                        # Windows can keep the proof directory busy for one
+                        # more tick. Retain it without stopping the watcher.
+                        errors.append((record['child'], error))
+                        continue
                     self.proof_runtime.pop(ident, None)
             if errors:
                 if only_closing:
