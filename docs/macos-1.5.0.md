@@ -48,8 +48,32 @@ Disconnect All asks for confirmation. Port Forwarding stops all forwards; Sessio
 
 Click the status icon in Sessions or Port Forwarding to choose the Session color. The frame shows the chosen color, while the icon and its background show connection status. Existing saved and manual colors are retained. Firewall in use opens dependency details; the connection icon continues to show actual connection status.
 
-Use **Open in Terminal** on a Session card to open an SSH tab inside the app. Terminal tabs use the Session’s authentication and Firewall route. Closing a terminal tab closes its own shell.
+Imported entries stay disconnected with autostart disabled. Credentials, local key paths and host trust are excluded from imports. Release checking shows notices for newer stable releases.
 
-Tools provides configuration import, export and Undo. See [configuration interchange](configuration-interchange.md) for supported OpenSSH directives and the portable JSON format. Imported entries stay disconnected with autostart disabled; credentials, local key paths and host trust are not imported. Release checking only notifies about newer stable releases; it never downloads or installs updates.
+## SSH terminal workspace
+
+Choose **Terminal** in the sidebar or **Window → Open Terminal**. On a saved Session, the **Open in Terminal** icon opens a tab directly. The macOS panel uses the saved SSH key, agent, or Keychain-backed authentication and the Session's Firewall chain. The terminal requires the saved host key to match.
+
+Each tab has its own SSH process and scrollback. The tab menu provides **Duplicate**, **Connect**, **Disconnect**, and **Reconnect**. Duplicate opens a fresh connection using the same saved Session. Disconnect keeps its tab and scrollback. Drag tabs along the tab strip to reorder them. The arrows and wheel scroll the strip when it overflows. **Command-W** closes the selected tab while the terminal has focus.
+
+Moving to another HopHarbor workspace keeps the tabs open. Closing the app completely ends its terminal tabs. Background forwarding is managed separately. After wake, OpenSSH reports any interrupted terminal connection. Use the tab's **Reconnect** action to start a fresh shell. Terminal output cannot write to the clipboard. Multi-line paste requires confirmation.
+
+Use **Tools → Import configuration…** to preview a HopHarbor JSON or supported OpenSSH configuration before applying it. The Tools menu also exports JSON and OpenSSH configurations. Review the OpenSSH export report for settings that the target format does not represent. See [configuration interchange](configuration-interchange.md) for the supported OpenSSH directives and the portable JSON format.
+
+## Reproduce the local tests
+
+Run the portable suite from the integrated release checkout.
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+On macOS, the native smoke test uses a temporary signed test bundle, two loopback-only OpenSSH listeners, generated keys and a restricted command fixture. It verifies the actual WebKit terminal, SSH through a Firewall, wake notification handling, paste restrictions, reconnect behavior and tab interaction. It needs an ordinary macOS desktop login, Apple Command Line Tools and the system OpenSSH server executable. Use a report path outside the checkout that does not already exist.
+
+```bash
+python3 tests/macos_terminal_native_smoke.py --report /tmp/hopharbor-native-terminal-results.json
+```
+
+For installer and upgrade checks, point `tests/macos_install_upgrade_smoke.py` at a verified local macOS arm64 GOST archive and a git ref with the previous macOS sources. The test uses temporary application and data roots. It verifies the signed payload and which files are preserved without registering or starting a LaunchAgent.
 
 When reporting a problem, include app version/build and a short description. Remove hosts, usernames, keys, tokens and other personal details from logs or screenshots.

@@ -251,20 +251,25 @@ private final class PanelAuthSmokeDriver {
     }
 
     func checkReleaseNotices() async throws {
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        let testMajor = (current.split(separator: ".").first.flatMap { Int($0) } ?? 0) + 1
+        let firstRelease = "\(testMajor).1.0"
+        let visibleRelease = "\(testMajor).2.0"
+        let hiddenRelease = "\(testMajor).3.0"
         _ = try await evaluate("(closeUpdates(),localStorage.removeItem(RELEASE_NOTICE_KEY),releaseNoticeSeen='',true)")
-        for (status,version) in [("older","1.3.2"),("current","1.4.0"),("unavailable","1.3.2"),("unchecked","1.3.2"),("available","invalid")] {
+        for (status,version) in [("older","1.3.2"),("current",current),("unavailable","1.3.2"),("unchecked","1.3.2"),("available","invalid")] {
             try await releaseFixture(status,version)
             let quiet = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&document.getElementById('updateNotice').hidden") as? Bool
             try require(quiet == true,"A non-new release produced an announcement.")
         }
         noticeChecks.append("equal, older, offline, unchecked and invalid results stay silent")
         _ = try await evaluate("(document.getElementById('primaryAction').focus(),openServer(),true)")
-        try await releaseFixture("available","1.5.0")
+        try await releaseFixture("available",firstRelease)
         let deferred = try await evaluate("document.getElementById('serverDialog').open&&document.activeElement===document.getElementById('serverName')&&document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'") as? Bool
         try require(deferred == true,"Release announcement interrupted a modal editor.")
         _ = try await evaluate("(document.getElementById('serverDialog').close(),true)")
         try await wait("deferred release announcement") {
-            try await self.evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='true'&&localStorage.getItem(RELEASE_NOTICE_KEY)==='1.5.0'") as? Bool == true
+            try await self.evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='true'&&localStorage.getItem(RELEASE_NOTICE_KEY)==='\(firstRelease)'") as? Bool == true
         }
         let noFocus = try await evaluate("document.activeElement!==document.getElementById('checkRelease')&&document.activeElement!==document.getElementById('updatesToggle')") as? Bool
         try require(noFocus == true,"Automatic announcement stole focus.")
@@ -274,7 +279,7 @@ private final class PanelAuthSmokeDriver {
         let dismissed = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&!document.getElementById('updateNotice').hidden") as? Bool
         try require(dismissed == true,"A dismissed release re-opened during render or lost its small badge.")
         let generation=delegate.testingGeneration;delegate.testingReload();try await waitOnline(after:generation)
-        let persisted = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&releaseNoticeSeen==='1.5.0'") as? Bool
+        let persisted = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&releaseNoticeSeen==='\(firstRelease)'") as? Bool
         try require(persisted == true,"Release dismissal did not survive a fresh actual WKWebView.")
         noticeChecks.append("dismissal survives render, refresh and a fresh WKWebView")
         _ = try await evaluate("(document.getElementById('updatesToggle').click(),true)")
@@ -285,31 +290,31 @@ private final class PanelAuthSmokeDriver {
         try require(outside == true,"Outside click did not close details.")
         noticeChecks.append("manual reopening and outside dismissal remain available")
         _ = try await evaluate("(Object.defineProperty(document,'hidden',{configurable:true,value:true}),document.getElementById('primaryAction').focus(),true)")
-        try await releaseFixture("available","1.6.0")
+        try await releaseFixture("available",visibleRelease)
         let hidden = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'") as? Bool
         try require(hidden == true,"A hidden document opened an announcement.")
         _ = try await evaluate("(delete document.hidden,document.dispatchEvent(new Event('visibilitychange')),true)")
         try await wait("newer next release on visibility") {
-            try await self.evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='true'&&releaseNoticeSeen==='1.6.0'") as? Bool == true
+            try await self.evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='true'&&releaseNoticeSeen==='\(visibleRelease)'") as? Bool == true
         }
         let visibleNoFocus = try await evaluate("document.activeElement===document.getElementById('primaryAction')") as? Bool
         try require(visibleNoFocus == true,"Visibility announcement stole focus.")
         noticeChecks.append("a strictly newer next release opens once at the first visible opportunity")
         _ = try await evaluate("(closeUpdates(),true)")
         delegate.testingHide()
-        _ = try await fixtureCall("release",body:["status":"available","version":"1.7.0"])
+        _ = try await fixtureCall("release",body:["status":"available","version":hiddenRelease])
         delegate.testingShow();try await waitOnline()
         try await wait("release after hidden native panel reopen") {
-            try await self.evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='true'&&releaseNoticeSeen==='1.7.0'") as? Bool == true
+            try await self.evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='true'&&releaseNoticeSeen==='\(hiddenRelease)'") as? Bool == true
         }
         _ = try await evaluate("(document.getElementById('updatesClose').click(),true)")
         delegate.testingHide();delegate.testingShow();try await waitOnline()
-        let once = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&releaseNoticeSeen==='1.7.0'") as? Bool
+        let once = try await evaluate("document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&releaseNoticeSeen==='\(hiddenRelease)'") as? Bool
         try require(once == true,"Native hide/reopen repeated an acknowledged release.")
         noticeChecks.append("native hidden panel waits for reopen; the same release does not reopen again")
         try await releaseFixture("older","1.3.2")
         _ = try await evaluate("(closeUpdates(),true)")
-        for (kind,version) in [("tools","1.8.0"),("firewall","1.9.0")] {
+        for (kind,version) in [("tools","\(testMajor).4.0"),("firewall","\(testMajor).5.0")] {
             _ = try await evaluate("(goView('servers'),document.getElementById('"+(kind=="tools" ? "toolsToggle":"firewall-info-sample_firewall")+"').click(),true)")
             try await releaseFixture("available",version)
             let deferred = try await evaluate("activePopover!==null&&document.getElementById('updatesToggle').getAttribute('aria-expanded')==='false'&&(document.activeElement===activePopover.panel||activePopover.panel.contains(document.activeElement))") as? Bool

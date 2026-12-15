@@ -587,6 +587,12 @@ final class TerminalWindow: NSObject, WKScriptMessageHandler, WKNavigationDelega
 #if HOPHARBOR_TERMINAL_TESTING
     var testingBrowser: WKWebView? { browser }
     var testingReady: Bool { ready }
+    var testingWorkerCount: Int { workers.count }
+    var testingInputIDs: [String: String] {
+        tabs.compactMapValues { $0.worker?.inputID }
+    }
+    func testingSleep() { prepareForSleep(Notification(name: NSWorkspace.willSleepNotification)) }
+    func testingWake() { resumeAfterSleep(Notification(name: NSWorkspace.didWakeNotification)) }
 #endif
 
     func shutdown() {
