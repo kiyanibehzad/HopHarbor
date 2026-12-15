@@ -1,5 +1,23 @@
 # Ubuntu 26.04 verification
 
+## HopHarbor 1.5.0, build 18
+
+On 15 December 2026, a fresh Ubuntu 26.04.1 LTS ARM64 VM ran the installed Debian package with Python 3.14.4 and WebKitGTK 2.52.6 under Xvfb. The VM had a private D-Bus keyring, generated SSH keys, synthetic Sessions and loopback servers. The test did not use the host's SSH agent or mounted directories.
+
+- The native terminal authenticated with a direct SSH key and an encrypted key retrieved from Secret Service through an SSH Firewall. The offline renderer was isolated from the main panel and blocked external navigation. Linux tab shortcuts, multiline paste confirmation and cancellation, and stale input rejection after simulated resume worked.
+- A rejected Reconnect preserved the previous terminal. Successful authentication promoted the replacement and reaped the old worker. Navigating away retained tabs. Closing tabs and quitting the panel reaped terminal workers while the separate SOCKS forward continued serving requests through the same SSH and GOST processes.
+- OpenSSH export opened the native Save dialog and produced a private configuration without local key paths or credentials. Native Open accepted an extensionless OpenSSH config, showed the preview and applied the import with the existing SOCKS forward still running.
+- Upgrading the published 1.4.3 ARM64 package preserved the running controller, configuration and trust files. Restarting the test instance loaded 1.5.0 build 18, retained the saved color and kept a stopped forward stopped. The installed API returned 401 without a session and 200 with a valid session.
+- Both DEBs passed payload, architecture, pinned GOST and Debian archive inspection. ARM64 was installed and run. AMD64 execution, a full GNOME/Wayland tray session, physical suspend and a long soak remain outside this verification.
+
+To exercise the installed terminal in a disposable Ubuntu VM, install the test dependencies below and run:
+
+```sh
+xvfb-run -a python3 tests/linux_terminal_smoke.py --app-dir /usr/lib/hopharbor --report /tmp/hopharbor-terminal.json
+```
+
+## Earlier qualification for 1.4.2
+
 HopHarbor Ubuntu **1.4.2, build 15** was tested on **6 November 2026** in a disposable **Ubuntu 26.04.1 LTS arm64** VM with Python 3.14 and WebKitGTK 2.52.6. Its home, D-Bus/keyring, SSH fixtures, application data and listeners were independent of the host installation. There were no host-directory mounts or SSH-agent forwarding. Tests used generated keys, synthetic credentials and loopback servers. The installed macOS application and its connections were not used by the tests.
 
 The original `v1.4.2` tag and macOS source archive are preserved. Ubuntu's native additions are in the frozen `platforms-source-1.4.2` branch and supplementary platform source archive. The [release record](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.2) identifies the exact supplementary commit/tree and artifact checksums. A matching version string alone does not establish matching source.

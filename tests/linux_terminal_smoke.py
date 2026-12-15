@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from local_smoke import ROOT, command, free_port, make_ssh_server
+from local_smoke import ROOT, Origin, command, free_port, make_ssh_server
 
 
 def main():
@@ -38,6 +38,7 @@ def main():
     import gi
     gi.require_version('WebKit2', '4.1')
     gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
     from gi.repository import Gdk, GLib, Gtk, WebKit2
     import http.server
     import threading
@@ -130,17 +131,32 @@ def main():
             ]
             for entry in entries:
                 entry.update(host='127.0.0.1', username=username, auth_mode='key')
-            manager.atomic_json(data/'config.json', {'servers': entries, 'tunnels': []})
+            proxy_port = free_port(used)
+            forwarding = dict(id='socks',name='Synthetic proxy',kind='socks',server_id='parent',
+                              local_port=proxy_port,pool_size=1,autostart=False)
+            manager.atomic_json(data/'config.json', {'servers': entries, 'tunnels': [forwarding]})
             manager.write_private_text(data/'known_hosts', ''.join(
                 f'[127.0.0.1]:{port} ' + ' '.join(host.read_text().split()[:2]) + '\n'
                 for port,host in zip(ports,(parent_host,edge_host))))
             httpd = http.server.ThreadingHTTPServer(('127.0.0.1',0), manager.Handler)
             controller = LocalController(data, app_dir, httpd.server_address[1]); httpd.manager = controller
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
-            controller.session_action('parent', 'connect')
-            wait(lambda: controller.session_runtime.get('parent',{}).get('child') and
-                 controller.session_runtime['parent']['child'].ready, 'standalone proxy controller SSH')
-            independent = controller.session_runtime['parent']['child'].proc
+            origin = http.server.ThreadingHTTPServer(('127.0.0.1',0), Origin)
+            threading.Thread(target=origin.serve_forever, daemon=True).start()
+            cleanup.append(lambda: (origin.shutdown(), origin.server_close()))
+            controller.start('socks')
+            wait(lambda: controller.runtime['socks']['status']=='connected', 'independent SOCKS forwarding')
+            proxy = controller.runtime['socks']
+            independent = proxy['ssh'][0].proc
+            frontend = proxy['gost'].proc
+
+            def request_through_proxy():
+                result = command(['curl','--silent','--show-error','--noproxy','',
+                                  '--socks5',f'127.0.0.1:{proxy_port}',
+                                  f'http://127.0.0.1:{origin.server_address[1]}/terminal-ownership'])
+                assert result.stdout.strip() == 'HopHarbor local origin: /terminal-ownership'
+
+            request_through_proxy()
             private_files = {name: (data/name).read_bytes() for name in ('known_hosts','ssh_config','control.json')}
             app = linux_desktop.desktop_application(data, app_dir)
             assert app.register(None)
@@ -244,9 +260,11 @@ def main():
             for tab_id in list(terminal.tabs):
                 send(view, action='close', id=tab_id)
             wait(lambda: not terminal.tabs and not terminal.workers, 'owned terminal processes reaped')
-            assert independent.poll() is None
+            assert independent.poll() is None and frontend.poll() is None
+            assert proxy['ssh'][0].proc is independent and proxy['gost'].proc is frontend
+            request_through_proxy()
             assert all((data/name).read_bytes()==value for name,value in private_files.items())
-            check('Leaving the workspace preserves tabs; closing them preserves the separate controller SSH and trust files')
+            check('Leaving the workspace preserves tabs; closing them preserves SOCKS traffic, PIDs and trust files')
 
             evaluate(panel,"(goView('servers'),$('toolsToggle').click(),$('exportOpenSSH').click(),true)")
             wait(lambda:evaluate(panel,"$('exportSSHDialog').open"), 'OpenSSH export review')
@@ -263,13 +281,26 @@ def main():
             synthetic_import.write_text('Host synthetic-new\n HostName example.invalid\n User smoke\n')
             evaluate(panel,"($('configFile').click(),true)")
             wait(lambda: app.file_dialog, 'native file chooser')
-            assert app.file_dialog.set_filename(str(synthetic_import))
-            app.file_dialog.response(Gtk.ResponseType.ACCEPT)
-            wait(lambda:evaluate(panel,"$('importDialog').open && !$('applyImport').disabled"), 'OpenSSH preview')
+            chooser = app.file_dialog
+            assert chooser.set_filename(str(synthetic_import))
+            wait(lambda: chooser.get_filename() == str(synthetic_import), 'native selection loaded')
+            chooser.response(Gtk.ResponseType.ACCEPT)
+            wait(lambda:evaluate(panel,"$('importDialog').open && ($('importError').textContent || !$('applyImport').disabled)"), 'OpenSSH preview')
+            assert not evaluate(panel, "$('importError').textContent"), evaluate(panel, "$('importError').textContent")
             evaluate(panel,"($('applyImport').click(),true)")
             wait(lambda:any(row['host']=='example.invalid' for row in controller.config['servers']), 'apply OpenSSH config')
             assert independent.poll() is None
             check('OpenSSH export uses native private Save and native Open imports a config without a filename extension')
+
+            evaluate(panel, "(goView('servers'), document.querySelector('[data-action=open-terminal][data-id=parent]').click(), true)")
+            active = wait(lambda: next((tab.worker for tab in terminal.tabs.values()
+                                        if tab.worker and tab.worker.authenticated), None), 'authenticated tab before panel quit')
+            app.quit_panel()
+            app = None
+            wait(lambda: active.exited, 'quitting the panel reaps the active terminal')
+            assert proxy['ssh'][0].proc is independent and proxy['gost'].proc is frontend
+            request_through_proxy()
+            check('Quitting the panel closes an active terminal while the SOCKS proxy still serves requests')
         finally:
             if app:
                 app.quit_panel()

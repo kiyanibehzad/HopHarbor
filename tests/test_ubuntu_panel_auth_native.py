@@ -159,6 +159,7 @@ def main():
                 'parent_bridge': "parent.webkit.messageHandlers.hopharborPanel.postMessage({action:'reauthenticate',reason:'retry'})",
                 'parent_helper': "parent.postNativePanelMessage({action:'reauthenticate',reason:'retry'})",
                 'parent_export': "parent.postNativePanelMessage({action:'exportConfiguration',document:{format:'HopHarbor configuration',schema_version:1,origin:'a'.repeat(32),sessions:[],forwards:[],settings:{}}})",
+                'parent_terminal': "parent.postNativePanelMessage({action:'terminalLayout',visible:true,x:0,y:0,width:800,height:500,theme:'dark'});parent.postNativePanelMessage({action:'openTerminal',serverId:'synthetic'})",
             }
             for vector, call in frame_calls.items():
                 payload = "parent.testFrameRuns.push(%s);%s;" % (json.dumps(vector), call)
@@ -186,6 +187,7 @@ def main():
                     assert evaluate(old, 'window.testFrameRuns') == [], (vector, method)
                     assert server.frame_requests == before, (vector, method)
                     assert app.file_dialog is None, (vector, method)
+                    assert app.terminal is None, (vector, method)
                     assert app.browser is old and app.recovery_source is None and len(server.sign_ins) == count
                     evaluate(old, '(window.testFrame.remove(),true)')
                 checks.append('native CSP prevents child scripts/navigation for ' + vector +
