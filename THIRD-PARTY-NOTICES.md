@@ -1,6 +1,6 @@
 # Third-party notices
 
-## macOS terminal
+## Embedded terminal
 
 The offline terminal uses the MIT-licensed [xterm.js 6.0.0](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) and [Fit addon 0.11.0](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0). The [xterm.js license](packaging/terminal/vendor/xterm-LICENSE) and [Fit license](packaging/terminal/vendor/addon-fit-LICENSE) are bundled with the JavaScript and CSS under `packaging/terminal/vendor`.
 
