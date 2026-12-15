@@ -1,6 +1,6 @@
 # HopHarbor on Ubuntu 26.04 LTS
 
-The Ubuntu edition uses the same local English panel, Session definitions and forwarding engine as the macOS edition. Version **1.4.3, build 16** supports SOCKS, HTTP CONNECT, TCP forwarding, SSH Firewall chains, one to four SSH transports per forward, standalone SSH Sessions, endpoint verification, configuration import/export, search and filters, Session colors, keepalive, automatic recovery, System/Light/Dark appearance, and bounded same-day logs. It uses Ubuntu's OpenSSH, a per-user systemd service, Secret Service / GNOME Keyring, GTK/WebKitGTK, and the separately bundled, checksum-verified GOST dependency.
+The Ubuntu edition uses the same local English panel, Session definitions and forwarding engine as the macOS edition. Version **1.5.0, build 18** supports SOCKS, HTTP CONNECT, TCP forwarding, SSH Firewall chains, one to four SSH transports per forward, standalone SSH Sessions, an embedded SSH terminal, endpoint verification, configuration import/export, search and filters, Session colors, keepalive, automatic recovery, System/Light/Dark appearance, and bounded same-day logs. It uses Ubuntu's OpenSSH, a per-user systemd service, Secret Service / GNOME Keyring, GTK/WebKitGTK, and the separately bundled, checksum-verified GOST dependency.
 
 The Ubuntu installer and packages do not install a macOS app, run launchctl, migrate another machine's settings, or change server authentication. No personal Sessions, credentials, keys or live screenshots are included.
 
@@ -9,7 +9,7 @@ The Ubuntu installer and packages do not install a macOS app, run launchctl, mig
 Choose **amd64** for Intel/AMD PCs, or **arm64** for an ARM Ubuntu installation:
 
 ```sh
-sudo apt install ./hopharbor_1.4.3_amd64.deb
+sudo apt install ./hopharbor_1.5.0_amd64.deb
 ```
 
 Open **HopHarbor** from Applications. The launcher starts only `local.hopharbor.manager.service` in your own user session. The empty default configuration opens no proxy ports. Add your Sessions, verify the server host keys, then create forwarding entries on unused local ports and test them before moving any client applications.
@@ -30,12 +30,12 @@ Do not mix a source/per-user installation with a `.deb` installation. A unit in 
 
 ## Install from reviewed source instead
 
-Use the shared `v1.4.3` source tag. Verify HEAD against the commit listed in the [release](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3). Run these commands inside a logged-in Ubuntu desktop session. The dependency installation uses sudo; the HopHarbor installer runs as your ordinary user:
+Use the shared `v1.5.0` source tag. Verify HEAD against the commit listed in the [release](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0). Run these commands inside a logged-in Ubuntu desktop session. The dependency installation uses sudo; the HopHarbor installer runs as your ordinary user:
 
 ```sh
 sudo apt update
 sudo apt install python3 python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 gir1.2-secret-1 gnome-keyring openssh-client curl dbus-user-session
-git clone --branch v1.4.3 --depth 1 https://github.com/kiyanibehzad/HopHarbor.git
+git clone --branch v1.5.0 --depth 1 https://github.com/kiyanibehzad/HopHarbor.git
 cd HopHarbor
 git rev-parse HEAD
 # Compare the commit with the release's Platform Source record before installing.
@@ -73,6 +73,12 @@ Passwords and encrypted-key passphrases are stored in your login keyring through
 The panel follows the GTK desktop light/dark setting when **System** is selected. **Light** and **Dark** remain available as explicit choices. Sleep/resume recovery, keyring availability and indicator visibility depend on a working desktop session; test them on the target Ubuntu machine before relying on unattended forwarding.
 
 ## Session tools and portable configuration
+
+Open **Terminal** in the sidebar or choose **Open in Terminal** on a saved Session. The workspace runs in the same HopHarbor window. Each tab starts its own OpenSSH connection with the Session's verified host key, authentication method and Firewall chain. The terminal's renderer and bundled assets work offline. The SSH connection itself needs access to the configured server. Passwords and encrypted keys use the unlocked GNOME Keyring, and agent authentication uses the current desktop SSH agent.
+
+Use **Ctrl+Shift+T** for the Session picker, **Ctrl+Shift+D** to duplicate a tab and **Ctrl+Shift+W** to close it. **Ctrl+Tab** switches tabs, and **Ctrl+Shift+C/V** copies or pastes in the terminal. Review multiline paste at the confirmation. Reconnect keeps the existing SSH transport until the replacement authenticates. Closing a tab or quitting the panel ends its interactive SSH process. Proxy and forwarding connections continue in the background controller.
+
+Tools also imports and exports a supported subset of **OpenSSH config**. Use the preview to review the converted Sessions and forwards before applying. An import does not execute directives, load private keys or start connections. Export shows a summary before the native Save dialog. The exported file is for interchange and review. Use the app's JSON backup to retain HopHarbor-specific properties.
 
 A Session can connect through its configured Firewall chain without creating a proxy listener. Reconnect and Disconnect control that standalone SSH transport. The Tunnels bulk controls affect forwarding entries; the Sessions bulk controls also include standalone SSH connections. A confirmation identifies the action's scope, and filters do not silently exclude hidden active connections from a disconnect-all action. Manually stopped connections stay stopped after recovery.
 
@@ -132,8 +138,8 @@ See [the Ubuntu test record](ubuntu-testing.md) for the tested environment, resu
 The package builder works on macOS or Linux. It copies a fixed public allowlist and does not inspect private runtime directories. It downloads and verifies the appropriate GOST release; no installer or service is executed:
 
 ```sh
-python3 packaging/build_deb.py --arch amd64 --output /path/to/hopharbor_1.4.3_amd64.deb
-python3 packaging/build_deb.py --arch arm64 --output /path/to/hopharbor_1.4.3_arm64.deb
+python3 packaging/build_deb.py --arch amd64 --output /path/to/hopharbor_1.5.0_amd64.deb
+python3 packaging/build_deb.py --arch arm64 --output /path/to/hopharbor_1.5.0_arm64.deb
 ```
 
 Use `--gost-archive` for an offline build with the same pinned verification. A source/package build alone is not proof of a successful Ubuntu desktop test. Run the unit suite and the separate local integration tests on Ubuntu 26.04, including credential storage, two-hop forwarding, pool recovery, sleep/resume and desktop indicator behavior.

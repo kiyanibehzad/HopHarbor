@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """Ubuntu desktop shell for the existing, loopback-only HopHarbor panel.
 
-The shell never starts or stops SSH or the controller. GTK and WebKit are loaded
-only by main(), so the input validation can also be tested without a desktop.
+The shell owns only its interactive SSH terminals. The controller and its
+forwarding processes run independently of GTK and WebKit.
 """
 import argparse
 import hashlib
@@ -18,12 +18,13 @@ import time
 from urllib.parse import quote, urlsplit
 
 
-VERSION = '1.4.4'
-BUILD = '17'
+VERSION = '1.5.0'
+BUILD = '18'
 REPOSITORY_URL = 'https://github.com/kiyanibehzad/HopHarbor'
 PANEL_CONTENT_POLICY = "script-src 'none'; frame-src 'none'; child-src 'none'"
 FILE_LIMIT = 262144
-MESSAGE_LIMIT = FILE_LIMIT + 128
+# A 256 KiB text export can expand when nested inside JSON.
+MESSAGE_LIMIT = FILE_LIMIT * 6 + 128
 
 
 def official_url_allowed(uri):
@@ -203,7 +204,10 @@ def recovery_scripts(port):
       (Object.keys(m).length===2&&m.action==='reauthenticate'&&
        ['authentication','retry'].includes(m.reason))||
       (Object.keys(m).length===2&&m.action==='exportConfiguration'&&
-       m.document&&typeof m.document==='object'&&!Array.isArray(m.document)));"""
+       m.document&&typeof m.document==='object'&&!Array.isArray(m.document))||
+      (Object.keys(m).length===2&&m.action==='exportOpenSSH'&&typeof m.text==='string'&&m.text.length<=262144)||
+      (Object.keys(m).length===2&&m.action==='openTerminal'&&typeof m.serverId==='string'&&m.serverId.length<=64)||
+      (m.action==='terminalLayout'&&[2,7].includes(Object.keys(m).length)&&typeof m.visible==='boolean'));"""
     facade = ('(()=>{' + guard + """
       // Keep the original WindowProxy as the method receiver. A wrapper OR a
       // bound function changes the incumbent realm for a child calling its
@@ -218,7 +222,7 @@ def recovery_scripts(port):
         if(!event.isTrusted||event.source!==window||event.origin!==""" + origin + """||
            location.origin!==""" + origin + """||!['/','/index.html'].includes(location.pathname))return;
         try{const m=event.data;if(valid(m)){
-          const text=JSON.stringify(m);if(text.length<=262272)send(text);
+          const text=JSON.stringify(m);if(text.length<=""" + str(MESSAGE_LIMIT) + """)send(text);
         }}catch{}
       });
     })();""")
@@ -287,6 +291,11 @@ def desktop_application(data_dir, app_dir):
     gi.require_version('Gtk', '3.0')
     gi.require_version('WebKit2', '4.1')
     from gi.repository import Gio, GLib, Gtk, WebKit2
+    from linux_terminal import Terminal, layout_rectangle, valid_id
+    app_dir = Path(app_dir)
+    terminal_available = any((app_dir / prefix / 'terminal/index.html').is_file()
+                             and (app_dir / prefix / 'terminal_pty.py').is_file()
+                             for prefix in ('', 'packaging'))
     try:
         gi.require_version('AyatanaAppIndicator3', '0.1')
         from gi.repository import AyatanaAppIndicator3 as AppIndicator
@@ -316,6 +325,15 @@ def desktop_application(data_dir, app_dir):
             self.panel_active = False
             self.file_dialog = None
             self.file_request = None
+            self.terminal = None
+            self.terminal_geometry = None
+            self.terminal_epoch = 0
+            self.terminal_proven = False
+            self.terminal_requests = 0
+            self.panel_authenticated = False
+            self.sleep_bus = None
+            self.sleep_subscription = None
+            self.asleep = False
 
         def do_startup(self):
             Gtk.Application.do_startup(self)
@@ -331,7 +349,11 @@ def desktop_application(data_dir, app_dir):
                 icon = self.assets / 'HopHarbor-1024.png'
                 self.window.set_icon_from_file(str(icon if icon.is_file() else self.assets / 'HopHarbor.svg'))
             self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self.window.add(self.content)
+            self.overlay = Gtk.Overlay()
+            self.overlay.add(self.content)
+            self.window.add(self.overlay)
+            if terminal_available:
+                Gio.bus_get(Gio.BusType.SYSTEM, None, self.subscribe_sleep)
             self.configure_appearance()
             self.create_indicator()
 
@@ -417,6 +439,12 @@ def desktop_application(data_dir, app_dir):
             from gi.repository import Gdk
             if event.state & Gdk.ModifierType.CONTROL_MASK:
                 key = Gdk.keyval_name(event.keyval)
+                if self.terminal and self.terminal.shown and self.terminal.view.is_focus():
+                    if event.state & Gdk.ModifierType.SHIFT_MASK and key in ('C', 'V', 'c', 'v'):
+                        self.terminal.view.execute_editing_command('Copy' if key.lower() == 'c' else 'Paste')
+                        return True
+                    # Ctrl+W, Ctrl+R and Ctrl+Q are shell keystrokes here.
+                    return False
                 if key in ('q', 'Q', 'w', 'W'):
                     self.close_panel()
                     return True
@@ -427,6 +455,9 @@ def desktop_application(data_dir, app_dir):
 
         def discard_page(self):
             self.generation += 1
+            self.panel_authenticated = False
+            self.terminal_requests = 0
+            self.hide_terminal()
             self.cancel_file_dialog()
             self.cancel_recovery()
             self.cancel_load_timeout()
@@ -443,6 +474,7 @@ def desktop_application(data_dir, app_dir):
 
         def close_panel(self, *_args):
             self.panel_active = False
+            self.hide_terminal()
             self.cancel_file_dialog()
             self.cancel_recovery()
             self.cancel_load_timeout()
@@ -459,6 +491,7 @@ def desktop_application(data_dir, app_dir):
             self.activate()
 
         def quit_panel(self, *_args):
+            self.shutdown_terminal()
             self.discard_page()
             if self.indicator:
                 self.indicator.set_status(AppIndicator.IndicatorStatus.PASSIVE)
@@ -466,6 +499,125 @@ def desktop_application(data_dir, app_dir):
                 self.release()
                 self.held = False
             self.quit()
+
+        def do_shutdown(self):
+            self.shutdown_terminal()
+            if self.sleep_bus is not None:
+                self.sleep_bus.signal_unsubscribe(self.sleep_subscription)
+                self.sleep_bus = None
+            Gtk.Application.do_shutdown(self)
+
+        def subscribe_sleep(self, _source, result, *_args):
+            try:
+                self.sleep_bus = Gio.bus_get_finish(result)
+            except GLib.Error:
+                return
+            self.sleep_subscription = self.sleep_bus.signal_subscribe(
+                'org.freedesktop.login1', 'org.freedesktop.login1.Manager', 'PrepareForSleep',
+                '/org/freedesktop/login1', None, Gio.DBusSignalFlags.NONE, self.sleep_changed)
+
+        def sleep_changed(self, _bus, _sender, _path, _interface, _signal, parameters, *_args):
+            self.asleep, = parameters.unpack()
+            if self.terminal:
+                self.terminal.sleep(self.asleep)
+
+        def hide_terminal(self):
+            self.terminal_geometry = None
+            self.terminal_proven = False
+            self.terminal_epoch += 1
+            if self.terminal:
+                focused = self.terminal.view is not None and self.terminal.view.is_focus()
+                self.terminal.hide()
+                if focused and self.browser is not None:
+                    self.browser.grab_focus()
+
+        def shutdown_terminal(self):
+            if self.terminal:
+                terminal, self.terminal = self.terminal, None
+                terminal.shutdown()
+
+        def terminal_failure(self):
+            self.terminal = None
+            self.hide_terminal()
+            if self.panel_active:
+                dialog = Gtk.MessageDialog(transient_for=self.window, modal=True,
+                                           message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.CLOSE,
+                                           text='The offline terminal could not be loaded.')
+                dialog.connect('response', lambda widget, _response: widget.destroy())
+                dialog.show()
+
+        def panel_terminal_call(self, method, value):
+            if self.browser is not None and self.panel_authenticated and self.current_page(self.browser, self.generation):
+                self.browser.run_javascript('window.hopTerminalPanel?.' + method + '(' + json.dumps(value) + ')',
+                                            None, None, None)
+
+        def verify_terminal(self, browser, generation, server_id=None):
+            if self.terminal_requests >= 4:
+                return
+            self.terminal_requests += 1
+            epoch = self.terminal_epoch
+            body = 'const id=' + json.dumps(server_id) + ';' + """
+                const cancel = new AbortController();
+                const timer = setTimeout(() => cancel.abort(), 5000);
+                try {
+                  const r=await fetch('/api/state',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:cancel.signal});
+                  return r.ok && (id===null || (await r.json()).servers.some(s=>s.id===id));
+                } catch { return false; } finally { clearTimeout(timer); }
+            """
+
+            def verified(view, result, *_args):
+                if generation != self.generation or view is not self.browser:
+                    return
+                self.terminal_requests -= 1
+                if (epoch != self.terminal_epoch or not self.panel_authenticated
+                        or not self.current_page(view, generation) or self.terminal_geometry is None):
+                    return
+                try:
+                    proof = view.call_async_javascript_function_finish(result)
+                    accepted = proof.is_boolean() and proof.to_boolean()
+                except GLib.Error:
+                    accepted = False
+                if accepted:
+                    self.terminal_proven = True
+                    self.place_terminal()
+                    if self.terminal and server_id is not None:
+                        self.terminal.open(server_id)
+                elif not self.terminal_proven:
+                    self.hide_terminal()
+            browser.call_async_javascript_function(body, -1, None, 'HopHarborPanel', None, None, verified)
+
+        def place_terminal(self):
+            if not self.terminal_proven or self.terminal_geometry is None:
+                return
+            (x, y, width, height), theme = self.terminal_geometry
+            scale = self.browser.get_zoom_level()
+            x, y, width, height = (round(value * scale) for value in (x, y, width, height))
+            allocation = self.browser.get_allocation()
+            right = min(x + width, allocation.width)
+            bottom = min(y + height, allocation.height)
+            x, y = max(0, x), max(0, y)
+            if right <= x or bottom <= y:
+                if self.terminal:
+                    self.terminal.hide()
+                return
+            if self.terminal is None:
+                try:
+                    self.terminal = Terminal(Gio, GLib, WebKit2, data_dir, app_dir,
+                                             lambda count: self.panel_terminal_call('count', count),
+                                             lambda expanded: self.panel_terminal_call('expand', expanded),
+                                             self.terminal_failure)
+                except RuntimeError:
+                    self.terminal_failure()
+                    return
+                self.terminal.asleep = self.asleep
+                self.terminal.view.set_halign(Gtk.Align.START)
+                self.terminal.view.set_valign(Gtk.Align.START)
+                self.overlay.add_overlay(self.terminal.view)
+            view = self.terminal.view
+            view.set_margin_start(x)
+            view.set_margin_top(y)
+            view.set_size_request(right - x, bottom - y)
+            self.terminal.show(theme, x == 0 and y == 0)
 
         def show_error(self, title, detail):
             self.discard_page()
@@ -528,8 +680,10 @@ def desktop_application(data_dir, app_dir):
             scripts.add_script(WebKit2.UserScript.new_for_world(
                 receiver, WebKit2.UserContentInjectedFrames.TOP_FRAME,
                 WebKit2.UserScriptInjectionTime.START, 'HopHarborPanel', None, None))
+            capability = ("Object.defineProperty(window,'HopHarborNativeTerminal',{value:true});"
+                          if terminal_available else '')
             scripts.add_script(WebKit2.UserScript.new(
-                bootstrap_script(self.dark) + facade, WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                bootstrap_script(self.dark) + facade + capability, WebKit2.UserContentInjectedFrames.TOP_FRAME,
                 WebKit2.UserScriptInjectionTime.START, None, None))
             for source in panel_scripts:
                 scripts.add_script(WebKit2.UserScript.new(
@@ -581,13 +735,41 @@ def desktop_application(data_dir, app_dir):
                     data = portable_export_bytes(payload['document'])
                     self.export_configuration(data, browser, generation)
                     return
+                if (isinstance(payload, dict) and set(payload) == {'action', 'text'}
+                        and payload['action'] == 'exportOpenSSH' and self.panel_authenticated):
+                    text = payload['text']
+                    if isinstance(text, str) and text.startswith('# HopHarbor OpenSSH interchange'):
+                        data = text.encode('utf-8')
+                        if len(data) <= FILE_LIMIT and '\0' not in text:
+                            self.export_configuration(data, browser, generation, openssh=True)
+                    return
+                if isinstance(payload, dict) and terminal_available and self.panel_authenticated:
+                    if payload.get('action') == 'terminalLayout':
+                        if set(payload) == {'action', 'visible'} and payload['visible'] is False:
+                            self.hide_terminal()
+                        elif (rect := layout_rectangle(payload)) is not None:
+                            first = self.terminal_geometry is None
+                            self.terminal_geometry = rect, payload['theme']
+                            if self.terminal_proven:
+                                self.place_terminal()
+                            elif first:
+                                self.verify_terminal(browser, generation)
+                        return
+                    if (set(payload) == {'action', 'serverId'} and payload['action'] == 'openTerminal'
+                            and self.terminal_geometry is not None and valid_id(payload['serverId'])):
+                        self.verify_terminal(browser, generation, payload['serverId'])
+                        return
             except (ValueError, TypeError, AttributeError):
                 return
             if action == 'ready':
+                self.panel_authenticated = True
                 self.cancel_recovery()
                 self.cancel_load_timeout()
                 self.recovery_budget.authenticated()
+                self.panel_terminal_call('count', len(self.terminal.tabs) if self.terminal else 0)
             elif action in ('authentication', 'retry'):
+                self.panel_authenticated = False
+                self.hide_terminal()
                 self.cancel_load_timeout()
                 self.schedule_recovery(browser, generation, manual=action == 'retry')
 
@@ -647,7 +829,7 @@ def desktop_application(data_dir, app_dir):
             if dialog is not None:
                 dialog.destroy()
 
-        def configuration_dialog(self, save=False):
+        def configuration_dialog(self, save=False, openssh=False):
             dialog = Gtk.FileChooserDialog(
                 title=('Export' if save else 'Import') + ' HopHarbor configuration',
                 transient_for=self.window, modal=True,
@@ -656,12 +838,23 @@ def desktop_application(data_dir, app_dir):
                                'Save' if save else 'Open', Gtk.ResponseType.ACCEPT)
             dialog.set_select_multiple(False)
             only_json = Gtk.FileFilter()
-            only_json.set_name('JSON configuration')
-            only_json.add_pattern('*.json')
+            only_json.set_name('OpenSSH configuration' if openssh else 'JSON configuration')
+            only_json.add_pattern('*.conf' if openssh else '*.json')
             dialog.add_filter(only_json)
             if save:
-                dialog.set_current_name('HopHarbor-configuration.json')
+                dialog.set_current_name('HopHarbor-ssh-config.conf' if openssh else 'HopHarbor-configuration.json')
                 dialog.set_do_overwrite_confirmation(True)
+            else:
+                ssh_files = Gtk.FileFilter()
+                ssh_files.set_name('OpenSSH configuration')
+                for pattern in ('config', '*.conf', '*.sshconfig'):
+                    ssh_files.add_pattern(pattern)
+                dialog.add_filter(ssh_files)
+                all_files = Gtk.FileFilter()
+                all_files.set_name('All files')
+                all_files.add_pattern('*')
+                dialog.add_filter(all_files)
+                dialog.set_filter(all_files)
             self.file_dialog = dialog
             return dialog
 
@@ -696,10 +889,10 @@ def desktop_application(data_dir, app_dir):
             dialog.show_all()
             return True
 
-        def export_configuration(self, data, browser, generation):
+        def export_configuration(self, data, browser, generation, openssh=False):
             if not self.current_page(browser, generation) or self.file_dialog is not None:
                 return
-            dialog = self.configuration_dialog(save=True)
+            dialog = self.configuration_dialog(save=True, openssh=openssh)
 
             def chosen(chooser, response):
                 if chooser is not self.file_dialog:

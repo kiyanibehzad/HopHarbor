@@ -279,6 +279,11 @@ class DebArchiveTests(unittest.TestCase):
                 (root / folder).mkdir(parents=True, exist_ok=True)
             for name in ('index.html', 'app.js'):
                 (root / 'web' / name).write_text('synthetic web fixture')
+            (root / 'packaging/terminal_pty.py').write_text('synthetic PTY worker')
+            for name in linux.TERMINAL_FILES:
+                path = root / 'packaging/terminal' / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('synthetic terminal resource ' + name)
             (root / 'packaging/assets/HopHarbor.svg').write_text('<svg/>')
             (root / 'docs/ubuntu.md').write_text('synthetic docs fixture')
             (root / 'docs/ubuntu-testing.md').write_text('synthetic verification fixture')
@@ -316,6 +321,12 @@ class DebArchiveTests(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(members['data.tar.gz']), mode='r:gz') as archive:
                 names = {item.name for item in archive.getmembers()}
                 self.assertIn('./usr/lib/hopharbor/manager.py', names)
+                worker = './usr/lib/hopharbor/terminal_pty.py'
+                self.assertEqual(archive.extractfile(worker).read(), b'synthetic PTY worker')
+                self.assertEqual(archive.getmember(worker).mode, 0o755)
+                for name in linux.TERMINAL_FILES:
+                    file = './usr/lib/hopharbor/terminal/' + name
+                    self.assertEqual(archive.extractfile(file).read(), ('synthetic terminal resource ' + name).encode())
                 self.assertIn('./usr/lib/systemd/user/' + linux.SERVICE, names)
                 self.assertIn('./usr/share/applications/' + linux.DESKTOP_FILE, names)
                 self.assertFalse(any('config.json' in name or 'personal.key' in name for name in names))

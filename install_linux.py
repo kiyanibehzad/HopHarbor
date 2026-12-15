@@ -25,7 +25,10 @@ GOST_SHA256 = {
     'arm64': 'c58af4a74362a95caa7f580817ad624497d192dfeb60468dc8a4c70c293c6b01',
 }
 APP_FILES = ('manager.py', 'ssh_hop.py', 'askpass.py', 'log_policy.py',
-             'wake_monitor.py', 'session_tools.py', 'configuration_portability.py', 'release_check.py', 'credentials.py', 'agent_environment.py', 'linux_desktop.py', 'install_linux.py')
+             'wake_monitor.py', 'session_tools.py', 'configuration_portability.py', 'release_check.py',
+             'credentials.py', 'agent_environment.py', 'linux_desktop.py', 'linux_terminal.py', 'install_linux.py')
+TERMINAL_FILES = ('index.html', 'terminal.css', 'terminal.js', 'vendor/xterm.css', 'vendor/xterm.js',
+                  'vendor/addon-fit.js', 'vendor/xterm-LICENSE', 'vendor/addon-fit-LICENSE')
 DEPENDENCIES = ('python3', 'python3-gi', 'gir1.2-gtk-3.0', 'gir1.2-webkit2-4.1',
                 'gir1.2-ayatanaappindicator3-0.1', 'gir1.2-secret-1', 'gnome-keyring',
                 'openssh-client', 'curl', 'dbus-user-session')
@@ -185,6 +188,13 @@ def copy_app(destination, prepared_gost, provenance, public=False):
     for name in ('index.html', 'app.js'):
         shutil.copyfile(ROOT / 'web' / name, destination / 'web' / name)
         (destination / 'web' / name).chmod(0o644)
+    shutil.copyfile(ROOT / 'packaging/terminal_pty.py', destination / 'terminal_pty.py')
+    (destination / 'terminal_pty.py').chmod(0o755)
+    for name in TERMINAL_FILES:
+        target = destination / 'terminal' / name
+        target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / 'packaging/terminal' / name, target)
+        target.chmod(0o644)
     for name in ('HopHarbor.svg', 'HopHarbor-1024.png', 'hopharbor-symbolic.svg'):
         source = ROOT / 'packaging' / 'assets' / name
         if source.is_file():

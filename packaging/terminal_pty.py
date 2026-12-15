@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Private, pipe-only macOS terminal worker. Owns exactly one OpenSSH PTY."""
+"""Private POSIX terminal worker. Owns exactly one OpenSSH PTY."""
 
 import base64
 import errno
@@ -228,11 +228,18 @@ def main():
         config.write_text(manager.ssh_config_text(trust, hop_config=config, isolated_auth=loopback_only),
                           encoding='utf-8')
         args = terminal_arguments(config, ident, control)
-        env = {key: value for key, value in os.environ.items()
-               if key in {'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR'}}
+        env_keys = {'HOME', 'USER', 'LOGNAME', 'SSH_AUTH_SOCK', 'TMPDIR'}
+        if sys.platform.startswith('linux'):
+            # libsecret needs the desktop session bus even when SSH and its
+            # Firewall processes have a private PTY and no real display.
+            env_keys.update(('DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'))
+        env = {key: value for key, value in os.environ.items() if key in env_keys}
+        if sys.platform.startswith('linux'):
+            from agent_environment import child_environment
+            env = child_environment(env, data)
         if loopback_only:
             env.pop('SSH_AUTH_SOCK', None)
-        env.update(PATH='/usr/bin:/bin', LANG='en_US.UTF-8', TERM='xterm-256color',
+        env.update(PATH='/usr/bin:/bin', LANG='C.UTF-8' if sys.platform.startswith('linux') else 'en_US.UTF-8', TERM='xterm-256color',
                    PM_SERVER_ID=ident, PM_DATA_DIR=str(data), SSH_ASKPASS=str(app / 'askpass.py'),
                    SSH_ASKPASS_REQUIRE='force', DISPLAY='HopHarbor')
         pid, master = pty.fork()
