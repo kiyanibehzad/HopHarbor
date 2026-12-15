@@ -13,7 +13,7 @@ A desktop SSH proxy manager for **macOS** and **Ubuntu 26.04 LTS**, with a **Win
 
 ## What’s new in 1.5.0
 
-The macOS panel includes a tabbed SSH Terminal. The shared panel adds Session duplication and an OpenSSH configuration preview alongside portable JSON import and export. Endpoint edits and wake recovery better preserve the state of existing connections. See [the release notes](docs/release-1.5.0.md) and [configuration interchange](docs/configuration-interchange.md).
+The macOS, Ubuntu and Windows Preview desktop panels include a tabbed SSH Terminal. Choose **Open in Terminal** on a saved Session to start a shell. The shared panel adds Session duplication and an OpenSSH configuration preview alongside portable JSON import and export. Endpoint edits and wake recovery better preserve the state of existing connections. See [the release notes](docs/release-1.5.0.md) and [configuration interchange](docs/configuration-interchange.md).
 
 ## Supported systems
 
