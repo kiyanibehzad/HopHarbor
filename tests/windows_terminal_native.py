@@ -64,6 +64,33 @@ def unpack(package, app, native):
         raise ValueError('Use a matching native Windows package and checkout')
 
 
+def check_conpty(app):
+    # Redirect all three parent streams as the desktop does. Only the bitmask from
+    # the known probe is reported. Never print captured worker or terminal bytes.
+    try:
+        result = subprocess.run([str(app / 'runtime/python.exe'), '-B', str(ROOT / 'tests/windows_conpty_probe.py')],
+                                input=b'', capture_output=True, cwd=app, timeout=15)
+    except subprocess.TimeoutExpired:
+        raise ValueError('ConPTY standard handle probe timed out') from None
+    if 41 <= result.returncode <= 47:
+        handles = [name for fd, name in enumerate(('stdin', 'stdout', 'stderr'))
+                   if (result.returncode - 40) & (1 << fd)]
+        raise ValueError('ConPTY client missing console handles: ' + ', '.join(handles))
+    if result.returncode or result.stdout:
+        raise ValueError(f'ConPTY probe failed (exit={result.returncode}, stdout_bytes={len(result.stdout)})')
+
+
+def worker_event(line, authenticated):
+    try:
+        event = json.loads(line)
+    except ValueError:
+        event = None
+    if not isinstance(event, dict) or event.get('type') not in ('authenticated', 'output', 'error', 'exit'):
+        phase = 'after authentication' if authenticated else 'before authentication'
+        raise ValueError(f'Invalid worker event {phase} (bytes={len(line)})')
+    return event
+
+
 async def qualify(args, data, app, native, lifetime):
     import asyncssh
     import manager as pm
@@ -232,7 +259,7 @@ async def qualify(args, data, app, native, lifetime):
             sent = False
             async with asyncio.timeout(38):
                 while line := await proc.stdout.readline():
-                    event = json.loads(line)
+                    event = worker_event(line, auth)
                     if event['type'] == 'authenticated':
                         assert not negative and not auth
                         auth = True
@@ -272,7 +299,8 @@ async def qualify(args, data, app, native, lifetime):
         native.atomic_write(data / 'ssh_config', original_config)
         native.atomic_write(data / 'known_hosts', pins_text)
     await forward_alive()
-    checks = ['Native ConPTY login with encrypted key', 'Password Firewall and independent route snapshot',
+    checks = ['ConPTY owns stdin, stdout and stderr with redirected worker pipes',
+              'Native ConPTY login with encrypted key', 'Password Firewall and independent route snapshot',
               'Unpinned Firewall rejected', 'Pre-authentication input discarded', 'Remote PTY resize and I/O',
               'Existing forward kept the same open stream across tab teardown']
     if not args.worker_only:
@@ -308,6 +336,7 @@ def main():
     try:
         app = data / 'fixture-app'
         unpack(args.portable, app, native)
+        check_conpty(app)
         sys.path.insert(0, str(app))
         async def test():
             async with AsyncExitStack() as lifetime:

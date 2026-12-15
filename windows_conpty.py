@@ -75,6 +75,10 @@ class Console:
                       ctypes.sizeof(jobs), None, None), 'Bind console job')
             startup = native.STARTUPINFOEXW()
             startup.StartupInfo.cb = ctypes.sizeof(startup)
+            # With redirected parent streams, Windows can duplicate the worker's JSON
+            # pipes into ssh.exe even with bInheritHandles=False. Explicit NULL standard
+            # handles let ConPTY supply all three when the console client attaches.
+            startup.StartupInfo.dwFlags = subprocess.STARTF_USESTDHANDLES
             startup.lpAttributeList = ctypes.cast(attrs, native.LPVOID)
             info = native.PROCESS_INFORMATION()
             command = ctypes.create_unicode_buffer(subprocess.list2cmdline(argv))
