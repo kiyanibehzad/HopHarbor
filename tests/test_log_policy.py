@@ -200,7 +200,8 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(unrelated.read_text(), 'leave this file alone')
 
     def test_unprivate_directory_is_refused(self):
-        self.logs.mkdir(mode=0o755)
+        self.logs.mkdir(mode=0o700)
+        self.logs.chmod(0o755)  # mkdir alone respects a restrictive test runner umask.
         with self.assertRaises(ValueError):
             policy.DailyBoundedStream(self.logs, policy.STREAM_NAMES[0], clock=self.clock)
 
