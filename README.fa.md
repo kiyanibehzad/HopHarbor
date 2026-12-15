@@ -1,6 +1,6 @@
 # راهنمای نصب و استفادهٔ HopHarbor
 
-**HopHarbor 1.4.3، بیلد 16:** [نصب مک از سورس](docs/macos-1.4.3.md) · [بسته‌های اوبونتو](#نصب-روی-اوبونتو) · [Windows Preview](packaging/windows/README.md) · [یادداشت انتشار و اعتبارسنجی](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3).
+**HopHarbor 1.5.0، بیلد 18:** [نصب مک از سورس](docs/macos-1.5.0.md) · [بسته‌های اوبونتو](#نصب-روی-اوبونتو) · [Windows Preview](packaging/windows/README.md) · [یادداشت انتشار و اعتبارسنجی](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
 
 
 مدیریت اتصال‌های SSH و پراکسی SOCKS/HTTP روی **مک و اوبونتو** و **نسخهٔ آزمایشی ویندوز**، با پنل گرافیکی و سرویس پس‌زمینه.
@@ -9,31 +9,33 @@
 
 **سیاست امضای کد:** انتشارهای ویندوز همچنان Preview و بدون امضا هستند. [سیاست امضا](docs/signing/code-signing-policy.md)، [حریم خصوصی](docs/signing/privacy-policy.md) و [ساخت آزمایشی بدون امضا](docs/signing/README.md) وضعیت آماده‌سازی را توضیح می‌دهند؛ پذیرش SignPath هنوز انجام نشده است.
 
+## تازه‌های 1.5.0
+
+پنل مک یک ترمینال SSH زبانه‌دار دارد. پنل مشترک امکان کپی Session و پیش‌نمایش تنظیمات OpenSSH را در کنار ورود و خروج JSON قابل‌حمل اضافه می‌کند. ویرایش مقصد و بازیابی پس از بیداری نیز وضعیت اتصال‌های موجود را بهتر حفظ می‌کنند. [یادداشت انتشار](docs/release-1.5.0.md) · [تبادل تنظیمات](docs/configuration-interchange.md).
+
 ## سیستم‌های پشتیبانی‌شده
 
-**HopHarbor 1.4.3 · بیلد 16** برای مک، اوبونتو و Windows Preview عرضه شده است. همهٔ بسته‌ها از یک تگ سورس ساخته شده‌اند. [یادداشت انتشار و اعتبارسنجی](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3).
+**HopHarbor 1.5.0 · بیلد 18** برای مک، اوبونتو و Windows Preview عرضه شده است. همهٔ بسته‌ها از یک تگ سورس ساخته شده‌اند. [یادداشت انتشار و اعتبارسنجی](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
 
 | سیستم‌عامل | سخت‌افزار | آخرین نسخهٔ منتشرشده | روش نصب |
 | --- | --- | --- | --- |
-| **macOS 13 یا جدیدتر** | **Apple Silicon / arm64** | 1.4.3 · بیلد 16 (سورس) | [ساخت از سورس](#نصب-روی-مک) |
-| **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** یا **ARM64 / arm64** | 1.4.3 · بیلد 16 | [بستهٔ deb](#نصب-روی-اوبونتو) یا [نصب از سورس](docs/ubuntu.md#install-from-reviewed-source-instead) |
-| **Windows Preview — آزمایشی** | ویندوز 11 ARM64 یا ویندوز 10/11 x64 | 1.4.3 · بیلد 16 | [راهنمای نصب‌کننده و ZIP](packaging/windows/README.md) |
+| **macOS 13 یا جدیدتر** | **Apple Silicon / arm64** | 1.5.0 · بیلد 18 (سورس) | [ساخت از سورس](#نصب-روی-مک) |
+| **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** یا **ARM64 / arm64** | 1.5.0 · بیلد 18 | [بستهٔ deb](#نصب-روی-اوبونتو) یا [نصب از سورس](docs/ubuntu.md#install-from-reviewed-source-instead) |
+| **Windows Preview — آزمایشی** | ویندوز 11 ARM64 یا ویندوز 10/11 x64 | 1.5.0 · بیلد 18 | [راهنمای نصب‌کننده و ZIP](packaging/windows/README.md) |
 
-نصب‌کنندهٔ فعلی مک از مدل‌های Intel پشتیبانی نمی‌کند. نسخهٔ اوبونتو ARM در ماشین مجازی بومی تست شده است؛ بستهٔ AMD64 ساخته و ساختارش بررسی شده و [محدودیت آزمون‌ها مشخص است](docs/ubuntu-testing.md).
+نصب‌کنندهٔ مک برای Apple Silicon است. محدودهٔ اعتبارسنجی هر پلتفرم در [یادداشت انتشار](docs/release-1.5.0.md) آمده است.
 
 پنل‌های بومی پس از انقضای کوکی، ورود محلی را بدون راه‌اندازی دوبارهٔ اتصال‌های پس‌زمینه بازیابی می‌کنند. حفاظت بومی فریم، دسترسی فریم فرزند به بازیابی را محدود می‌کند. انتشارهای قبلی حفظ شده‌اند. وضعیت آزمون‌های [مک](docs/macos-panel-recovery.md)، [اوبونتو](docs/ubuntu-panel-recovery.md) و [ویندوز](docs/windows-panel-recovery.md) مشخص است.
 
-## نسخهٔ آزمایشی ویندوز — 1.4.3 · بیلد 16
+## نسخهٔ آزمایشی ویندوز — 1.5.0 · بیلد 18
 
-- **Intel / AMD x64:** [دانلود نصب‌کننده](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-x64-setup.exe).
-- **Windows 11 ARM64:** [دانلود نصب‌کننده](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-arm64-setup.exe).
-- [ZIP قابل‌حمل ARM64](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-arm64-portable.zip) · [ZIP قابل‌حمل x64](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-x64-portable.zip) · [فایل SHA-256 ویندوز](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-Windows-1.4.3-SHA256SUMS.txt) · [راهنمای نصب و محدودهٔ آزمون](packaging/windows/README.md).
+- **Intel / AMD x64:** [دانلود نصب‌کننده](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-x64-setup.exe).
+- **Windows 11 ARM64:** [دانلود نصب‌کننده](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-arm64-setup.exe).
+- [ZIP قابل‌حمل ARM64](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-arm64-portable.zip) · [ZIP قابل‌حمل x64](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-x64-portable.zip) · [فایل SHA-256 ویندوز](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-Windows-1.5.0-SHA256SUMS.txt) · [راهنمای نصب و محدودهٔ آزمون](packaging/windows/README.md).
 
 نصب‌کننده را با حساب عادی خود اجرا کنید و HopHarbor را از Start باز کنید. OpenSSH Client و Microsoft Edge WebView2 Runtime باید از قبل موجود باشند. برنامه با تنظیمات خالی شروع می‌شود؛ Sessionهای خودتان را وارد کنید. بستهٔ آزمایشی امضای انتشار ندارد.
 
-محمولهٔ ARM64 با کاربر عادی روی **Windows 11 Pro 25H2 ARM64، بیلد 26200.9711** آزموده شد. اجرای Python، کنترل‌گر، کمک‌ابزار و OpenSSH محصول با مسیر، هش و معماری PE واقعی بررسی شد؛ Python سرور مصنوعی جداگانه و موتور Inno Setup با شبیه‌سازی x64 اجرا شدند. Windows همچنان **Preview — آزمایشی** است: اجرای بومی Windows 11 x64، خواب واقعی، تغییرات واقعی شبکه/ورود/RDP، یکپارچگی SSH-agent، امضا/اعتبار برنامه و نصب روی سیستم آماده‌سازی‌نشده در محدودهٔ این تأیید نیستند.
-
-سابقهٔ سازگاری Windows 10 x64 مربوط به **1.3.2** است؛ شکست قبلی آزمون گروهی انتقال ۲ MiB با مهلت چهار ثانیه حفظ شده است. موفقیت جدید ARM64 این شکست تاریخی را بازنویسی نمی‌کند و تأیید بومی x64 نسخهٔ فعلی نیست. [اعتبارسنجی تاریخی ARM64](docs/windows-arm64-validation-1.3.2.md) و [راهنمای فعلی ویندوز](packaging/windows/README.md) محدودهٔ شواهد را مشخص می‌کنند.
+محدودهٔ آزمون در [راهنمای ویندوز](packaging/windows/README.md) و [گزارش انتشار](docs/release-1.5.0.md) آمده است. [اعتبارسنجی پیشین ARM64](docs/windows-arm64-validation-1.4.2.md) مربوط به نسخهٔ 1.4.2 است.
 
 ## نصب
 
@@ -41,21 +43,21 @@
 
 بستهٔ مناسب سخت‌افزار اوبونتو را دانلود و دستور همان معماری را در پوشهٔ دانلود اجرا کنید:
 
-**Intel / AMD — amd64:** [دانلود hopharbor_1.4.3_amd64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/hopharbor_1.4.3_amd64.deb)
+**Intel / AMD — amd64:** [دانلود hopharbor_1.5.0_amd64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/hopharbor_1.5.0_amd64.deb)
 
 ```sh
-sudo apt install ./hopharbor_1.4.3_amd64.deb
+sudo apt install ./hopharbor_1.5.0_amd64.deb
 ```
 
-**ARM64 — arm64:** [دانلود hopharbor_1.4.3_arm64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/hopharbor_1.4.3_arm64.deb)
+**ARM64 — arm64:** [دانلود hopharbor_1.5.0_arm64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/hopharbor_1.5.0_arm64.deb)
 
 ```sh
-sudo apt install ./hopharbor_1.4.3_arm64.deb
+sudo apt install ./hopharbor_1.5.0_arm64.deb
 ```
 
 سپس **HopHarbor** را از فهرست برنامه‌ها باز کنید و Sessionها و پورت‌فورواردهای خودتان را بسازید. بسته شامل GOST تأییدشده است و APT کتابخانه‌های موردنیاز دسکتاپ را نصب می‌کند.
 
-[راهنمای کامل اوبونتو، نصب از سورس و ارتقا](docs/ubuntu.md) · [فایل SHA-256](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-Ubuntu-1.4.3-SHA256SUMS.txt)
+[راهنمای کامل اوبونتو، نصب از سورس و ارتقا](docs/ubuntu.md) · [فایل SHA-256](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-Ubuntu-1.5.0-SHA256SUMS.txt)
 
 ### نصب روی مک
 
@@ -64,7 +66,7 @@ sudo apt install ./hopharbor_1.4.3_arm64.deb
 پس از بررسی سورس اجرا کنید:
 
 ```sh
-git clone --branch v1.4.3 https://github.com/kiyanibehzad/HopHarbor.git
+git clone --branch v1.5.0 https://github.com/kiyanibehzad/HopHarbor.git
 cd HopHarbor
 python3 install.py
 open "$HOME/Applications/HopHarbor.app"

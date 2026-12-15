@@ -2,7 +2,7 @@
 
 [Official website](https://kiyanibehzad.github.io/HopHarbor/)
 
-**HopHarbor 1.4.3 · build 16:** [macOS source installation](docs/macos-1.4.3.md) · [Ubuntu packages](#ubuntu-2604-lts) · [Windows Preview guide](packaging/windows/README.md) · [platform source and validation](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3).
+**HopHarbor 1.5.0 · build 18:** [macOS source installation](docs/macos-1.5.0.md) · [Ubuntu packages](#ubuntu-2604-lts) · [Windows Preview guide](packaging/windows/README.md) · [platform source and validation](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
 
 
 A desktop SSH proxy manager for **macOS** and **Ubuntu 26.04 LTS**, with a **Windows preview**, SOCKS/HTTP forwarding, SSH jump chains and connection pools.
@@ -11,31 +11,33 @@ A desktop SSH proxy manager for **macOS** and **Ubuntu 26.04 LTS**, with a **Win
 
 **Code signing policy:** Windows releases remain unsigned Preview builds. [Signing readiness](docs/signing/code-signing-policy.md), [privacy policy](docs/signing/privacy-policy.md) and [experimental unsigned CI](docs/signing/README.md) describe the current preparation; SignPath acceptance is pending.
 
+## What’s new in 1.5.0
+
+The macOS panel includes a tabbed SSH Terminal. The shared panel adds Session duplication and an OpenSSH configuration preview alongside portable JSON import and export. Endpoint edits and wake recovery better preserve the state of existing connections. See [the release notes](docs/release-1.5.0.md) and [configuration interchange](docs/configuration-interchange.md).
+
 ## Supported systems
 
-**HopHarbor 1.4.3 · build 16** is available for macOS, Ubuntu and Windows Preview. All packages use the same source tag. See the [release notes and validation](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.4.3).
+**HopHarbor 1.5.0 · build 18** is available for macOS, Ubuntu and Windows Preview. All packages use the same source tag. See the [release notes and validation](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
 
 | Operating system | Supported hardware | Latest published app | Installation |
 | --- | --- | --- | --- |
-| **macOS 13 or later** | **Apple Silicon / arm64** | 1.4.3 · build 16 (source) | [Build from source](#macos) |
-| **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** or **ARM64 / arm64** | 1.4.3 · build 16 | [Download a .deb package](#ubuntu-2604-lts) or [install from source](docs/ubuntu.md#install-from-reviewed-source-instead) |
-| **Windows Preview** | Windows 11 ARM64 or Windows 10/11 x64 | 1.4.3 · build 16 | [Setup and ZIP guide](packaging/windows/README.md) |
+| **macOS 13 or later** | **Apple Silicon / arm64** | 1.5.0 · build 18 (source) | [Build from source](#macos) |
+| **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** or **ARM64 / arm64** | 1.5.0 · build 18 | [Download a .deb package](#ubuntu-2604-lts) or [install from source](docs/ubuntu.md#install-from-reviewed-source-instead) |
+| **Windows Preview** | Windows 11 ARM64 or Windows 10/11 x64 | 1.5.0 · build 18 | [Setup and ZIP guide](packaging/windows/README.md) |
 
-Intel Macs are not supported by the current macOS installer. Ubuntu arm64 has native VM validation; amd64 packages are built and inspected, with [test limits documented here](docs/ubuntu-testing.md).
+The macOS installer targets Apple Silicon. See the [release notes](docs/release-1.5.0.md) for the scope of platform validation.
 
 The native panels recover local sign-in after cookie expiry without restarting background connections. Native frame protections reject child-frame access to recovery. Existing releases remain available. [macOS](docs/macos-panel-recovery.md), [Ubuntu](docs/ubuntu-panel-recovery.md) and [Windows](docs/windows-panel-recovery.md) validation records describe the tested scope.
 
-## Windows preview — 1.4.3 · build 16
+## Windows preview — 1.5.0 · build 18
 
-- **Intel / AMD x64:** [Download Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-x64-setup.exe).
-- **Windows 11 ARM64:** [Download Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-arm64-setup.exe).
-- [ARM64 portable ZIP](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-arm64-portable.zip) · [x64 portable ZIP](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-1.4.3-windows-x64-portable.zip) · [Windows SHA-256 checksums](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-Windows-1.4.3-SHA256SUMS.txt) · [Installation and validation scope](packaging/windows/README.md).
+- **Intel / AMD x64:** [Download Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-x64-setup.exe).
+- **Windows 11 ARM64:** [Download Setup](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-arm64-setup.exe).
+- [ARM64 portable ZIP](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-arm64-portable.zip) · [x64 portable ZIP](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-1.5.0-windows-x64-portable.zip) · [Windows SHA-256 checksums](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-Windows-1.5.0-SHA256SUMS.txt) · [Installation and validation scope](packaging/windows/README.md).
 
 Run Setup as your ordinary user, then open **HopHarbor** from Start. OpenSSH Client and Microsoft Edge WebView2 Runtime must already be available. Settings and credentials start empty; enter your own Sessions in the panel. The preview is unsigned.
 
-The ARM64 payload was tested as an ordinary user on **Windows 11 Pro 25H2 ARM64 (build 26200.9711)**. Product Python, controller, helper and OpenSSH execution were checked using actual executable paths, hashes and PE architecture; the separate synthetic server Python and Inno Setup engine ran as emulated x64. Windows remains **Preview**: native Windows 11 x64, physical sleep, real OS network/logon/RDP transitions, SSH-agent integration, signing/reputation and a clean unprovisioned machine remain outside this validation.
-
-Earlier Windows 10 x64 compatibility evidence belongs to **1.3.2**, including the retained grouped 2 MiB/four-second failure. New ARM64 results do not rewrite that historical failure or establish current x64 native validation. See [historical ARM64 validation](docs/windows-arm64-validation-1.3.2.md) and the [current Windows guide](packaging/windows/README.md).
+See the [Windows guide](packaging/windows/README.md) and [release verification](docs/release-1.5.0.md) for validation scope. The [earlier ARM64 validation](docs/windows-arm64-validation-1.4.2.md) describes version 1.4.2.
 
 ## Install
 
@@ -43,21 +45,21 @@ Earlier Windows 10 x64 compatibility evidence belongs to **1.3.2**, including th
 
 Download the package for your Ubuntu computer, then run the matching command from its download folder:
 
-**Intel / AMD (amd64):** [Download hopharbor_1.4.3_amd64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/hopharbor_1.4.3_amd64.deb)
+**Intel / AMD (amd64):** [Download hopharbor_1.5.0_amd64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/hopharbor_1.5.0_amd64.deb)
 
 ```sh
-sudo apt install ./hopharbor_1.4.3_amd64.deb
+sudo apt install ./hopharbor_1.5.0_amd64.deb
 ```
 
-**ARM64 (arm64):** [Download hopharbor_1.4.3_arm64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/hopharbor_1.4.3_arm64.deb)
+**ARM64 (arm64):** [Download hopharbor_1.5.0_arm64.deb](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/hopharbor_1.5.0_arm64.deb)
 
 ```sh
-sudo apt install ./hopharbor_1.4.3_arm64.deb
+sudo apt install ./hopharbor_1.5.0_arm64.deb
 ```
 
 Open **HopHarbor** from Applications. Packages include the verified GOST dependency; APT installs the required desktop libraries. Add your own Sessions and port forwards in the panel.
 
-[Full Ubuntu guide, source installation and upgrades](docs/ubuntu.md) · [SHA-256 checksums](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.4.3/HopHarbor-Ubuntu-1.4.3-SHA256SUMS.txt)
+[Full Ubuntu guide, source installation and upgrades](docs/ubuntu.md) · [SHA-256 checksums](https://github.com/kiyanibehzad/HopHarbor/releases/download/v1.5.0/HopHarbor-Ubuntu-1.5.0-SHA256SUMS.txt)
 
 ### macOS
 
@@ -66,7 +68,7 @@ For **macOS 13+ on Apple Silicon**. The current installation method builds the a
 Review the source, then run:
 
 ```sh
-git clone --branch v1.4.3 https://github.com/kiyanibehzad/HopHarbor.git
+git clone --branch v1.5.0 https://github.com/kiyanibehzad/HopHarbor.git
 cd HopHarbor
 python3 install.py
 open "$HOME/Applications/HopHarbor.app"
