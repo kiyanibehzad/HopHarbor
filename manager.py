@@ -784,7 +784,9 @@ class Manager(SessionTools, ConfigurationTools):
                       '  KbdInteractiveAuthentication ' + ('yes' if mode in ('password', 'key_password') else 'no')]
             if s.get('jump_id'):
                 if sys.platform == 'win32':
-                    command = 'HopHarborHelper.exe hop'
+                    # Win32 OpenSSH launches ProxyCommand directly. Select the packaged
+                    # executable even when the current directory or PATH contains another.
+                    command = ssh_path(self.app / 'bin' / 'HopHarborHelper.exe') + ' hop'
                 elif hop_config is not None:
                     args = ['/usr/bin/python3', str(self.app / 'ssh_hop.py'), '--data-dir',
                             str(self.data), '--app-dir', str(self.app), '--ssh-config', str(hop_config)]

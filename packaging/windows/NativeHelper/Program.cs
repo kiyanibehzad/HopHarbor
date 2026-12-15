@@ -37,7 +37,11 @@ internal static class Program
                 Askpass(prompt);
                 return 0;
             }
-            if (args[0] == "hop") return Hop(args.Skip(1).ToArray());
+            if (args[0] == "hop")
+            {
+                TerminalFixture.Mark("hop-entered");
+                return Hop(args.Skip(1).ToArray());
+            }
             if (args.Length == 1 && args[0] == "session-ready") { SessionReady(); return 0; }
             if (args[0] == "prepare-package")
             {
@@ -195,6 +199,9 @@ internal static class Program
         if (new[] { "yes/no", "fingerprint", "continue connecting", "host key", "authenticity of host", "verification code", "one-time", "otp" }.Any(text.Contains))
             throw new InvalidDataException();
         var kind = text.Contains("passphrase") ? "passphrase" : text.Contains("password") ? "password" : throw new InvalidDataException();
+        TerminalFixture.Mark(kind == "password" ? "password-request" : "passphrase-request");
+        if (kind == "password" && id.StartsWith("term_jump_", StringComparison.Ordinal))
+            TerminalFixture.Mark("password-jump-id");
         var bytes = Vault.Read(kind, id);
         try
         {
@@ -204,6 +211,7 @@ internal static class Program
             output.Write(bytes);
             output.WriteByte(10);
             output.Flush();
+            TerminalFixture.Mark(kind == "password" ? "password-supplied" : "passphrase-supplied");
         }
         finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
     }
@@ -231,11 +239,13 @@ internal static class Program
             var directory = Path.Combine(runtime, scope);
             WindowsFiles.ValidateDirectory(directory);
             config = Path.Combine(directory, "ssh_config");
+            TerminalFixture.Mark("scope-selected");
         }
         using (WindowsFiles.OpenPrivateRead(config)) { }
         var helper = Path.Combine(app, "bin", "HopHarborHelper.exe");
         using (WindowsFiles.OpenPrivateRead(helper)) { }
         var ssh = Native.SystemSsh();
+        TerminalFixture.Mark("proxy-files-validated");
         var target = host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
         var environment = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
             .ToDictionary(entry => (string)entry.Key, entry => (string?)entry.Value ?? "", StringComparer.OrdinalIgnoreCase);
@@ -257,6 +267,27 @@ internal static class Program
         using var output = Console.OpenStandardOutput();
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value);
         output.Write(bytes); output.WriteByte(10); output.Flush();
+    }
+}
+
+// The native qualification driver precreates this private directory only for
+// its loopback fixture. Empty, fixed-name markers carry no SSH or vault data.
+internal static class TerminalFixture
+{
+    internal static void Mark(string stage)
+    {
+        if (Environment.GetEnvironmentVariable("HOPHARBOR_TERMINAL_PROBE") != "1") return;
+        try
+        {
+            string data = WindowsFiles.LocalPath(Environment.GetEnvironmentVariable("PM_DATA_DIR") ?? "");
+            if (!Regex.IsMatch(Path.GetFileName(data), @"\AHopHarbor-Smoke-terminal-[a-f0-9]{32}\z")
+                || !Regex.IsMatch(Environment.GetEnvironmentVariable("PM_SERVER_ID") ?? "",
+                    @"\Aterm_(?:edge|jump|direct)_[a-f0-9]{16}\z")) return;
+            string directory = Path.Combine(data, "runtime", "terminal-probe");
+            WindowsFiles.ValidateDirectory(directory);
+            using var marker = new FileStream(Path.Combine(directory, stage), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        }
+        catch (Exception) { } // Diagnostics cannot alter authentication or the proxy byte stream.
     }
 }
 
@@ -656,7 +687,10 @@ internal static class Native
     [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int which);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CreateProcessW(string application, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string directory, ref StartupInfoEx startup, out ProcessInformation process);
-    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr source,
+        IntPtr targetProcess, out SafeFileHandle duplicate, uint access, bool inherit, uint options);
+    [DllImport("kernel32.dll")] private static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, uint flags, ref nuint bytes);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, nuint attribute, IntPtr value, nuint bytes, IntPtr previous, IntPtr returned);
     [DllImport("kernel32.dll")] private static extern void DeleteProcThreadAttributeList(IntPtr list);
@@ -686,6 +720,13 @@ internal static class Native
         result.Append('\\', slashes * 2); result.Append('"'); return result.ToString();
     }
 
+    private static SafeFileHandle InheritableCopy(IntPtr handle)
+    {
+        IntPtr self = GetCurrentProcess();
+        if (!DuplicateHandle(self, handle, self, out var copy, 0, true, 2)) throw new Win32Exception();
+        return copy;
+    }
+
     internal static int RunInherited(string executable, string[] arguments, Dictionary<string, string> environment)
     {
         // The helper remains inside the controller's Job Object. Child SSH hops
@@ -697,29 +738,40 @@ internal static class Native
         var initialized = false;
         try
         {
-            var handles = new[] { GetStdHandle(-10), GetStdHandle(-11), GetStdHandle(-12) };
-            if (handles.Any(handle => handle == IntPtr.Zero || handle == new IntPtr(-1))) throw new InvalidDataException();
-            var allowed = handles.Distinct().ToArray();
-            foreach (var handle in allowed)
-                if (!SetHandleInformation(handle, 1, 1)) throw new Win32Exception();
+            // A ProxyCommand carries SSH packets only on its two pipes. ConPTY
+            // stderr is console-local and cannot follow a CREATE_NO_WINDOW child.
+            IntPtr stdin = GetStdHandle(-10), stdout = GetStdHandle(-11), stderr = GetStdHandle(-12);
+            if (GetFileType(stdin) != 3 || GetFileType(stdout) != 3) throw new InvalidDataException();
+            using var input = InheritableCopy(stdin);
+            using var output = InheritableCopy(stdout);
+            bool redirectError = GetFileType(stderr) is not (1 or 3); // Keep redirected disks and pipes.
+            TerminalFixture.Mark(redirectError ? "proxy-stderr-isolated" : "proxy-stderr-redirected");
+            using var sink = redirectError ? CreateFileW("NUL", 0x40000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero) : null;
+            if (sink?.IsInvalid == true) throw new Win32Exception();
+            using var error = InheritableCopy(sink?.DangerousGetHandle() ?? stderr);
+            TerminalFixture.Mark("proxy-stdio-ready");
+            var handles = new[] { input.DangerousGetHandle(), output.DangerousGetHandle(), error.DangerousGetHandle() };
             nuint size = 0;
             _ = InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
             if (size is 0 or > 65536) throw new InvalidDataException();
             attributes = Marshal.AllocHGlobal(checked((int)size));
             if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size)) throw new Win32Exception();
             initialized = true;
-            handleArray = Marshal.AllocHGlobal(IntPtr.Size * allowed.Length);
-            Marshal.Copy(allowed, 0, handleArray, allowed.Length);
+            handleArray = Marshal.AllocHGlobal(IntPtr.Size * handles.Length);
+            Marshal.Copy(handles, 0, handleArray, handles.Length);
             if (!UpdateProcThreadAttribute(attributes, 0, 0x00020002, handleArray,
-                (nuint)(IntPtr.Size * allowed.Length), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+                (nuint)(IntPtr.Size * handles.Length), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
             var startup = new StartupInfoEx { Info = new StartupInfo { Size = Marshal.SizeOf<StartupInfoEx>(), Flags = 0x100,
                 Input = handles[0], Output = handles[1], Error = handles[2] }, Attributes = attributes };
             var command = new StringBuilder(string.Join(' ', new[] { executable }.Concat(arguments).Select(Quote)));
+            TerminalFixture.Mark("proxy-attributes-ready");
             if (!CreateProcessW(executable, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080400,
                 environmentPointer, Path.GetDirectoryName(executable)!, ref startup, out var process)) throw new Win32Exception();
             try
             {
+                TerminalFixture.Mark("proxy-child-started");
                 if (WaitForSingleObject(process.Process, 0xFFFFFFFF) != 0 || !GetExitCodeProcess(process.Process, out var code)) throw new Win32Exception();
+                TerminalFixture.Mark(code == 0 ? "proxy-child-exit-zero" : "proxy-child-exit-error");
                 return unchecked((int)code);
             }
             finally { CloseHandle(process.Thread); CloseHandle(process.Process); }

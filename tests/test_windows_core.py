@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -105,16 +107,32 @@ class WindowsCoreTests(unittest.TestCase):
         manager.shutdown()
         self.native.ServiceLock.return_value.close.assert_called_once()
 
-    def test_config_uses_native_hop_without_private_path_in_shell_command(self):
+    def test_config_selects_quoted_packaged_hop_and_escapes_openssh_tokens(self):
+        self.manager.app = self.manager.app / 'portable %h & tools'
         self.manager.write_ssh_config()
         config = (self.manager.data / 'ssh_config').read_text(encoding='utf-8')
         self.assertIn('GlobalKnownHostsFile NUL', config)
         self.assertNotIn('UseKeychain', config)
-        self.assertIn('ProxyCommand HopHarborHelper.exe hop --server iran --host %h --port %p', config)
+        helper = (self.manager.app / 'bin/HopHarborHelper.exe').as_posix().replace('%', '%%')
+        self.assertIn(f'ProxyCommand "{helper}" hop --server iran --host %h --port %p', config)
         self.assertNotIn('/usr/bin/python3', config)
-        self.assertNotIn(str(self.manager.app), config)
         self.assertEqual(pm.ssh_path('C:\\Users\\Example User%name\\key'),
                          '"C:/Users/Example User%%name/key"')
+
+    @unittest.skipUnless(shutil.which('ssh'), 'OpenSSH client required to expand the generated config')
+    def test_openssh_parses_windows_firewall_route_without_connecting(self):
+        self.manager.app = Path('C:/Example %h & Tools/HopHarbor')
+        config = self.manager.data / 'private_route'
+        config.write_text(self.manager.ssh_config_text(self.manager.data / 'known_hosts', isolated_auth=True))
+        result = subprocess.run(['ssh', '-G', '-F', str(config), 'pm_uk'], check=True,
+                                capture_output=True, text=True, timeout=5)
+        options = dict(line.split(' ', 1) for line in result.stdout.splitlines() if ' ' in line)
+        self.assertEqual(options['proxycommand'],
+                         '"C:/Example %%h & Tools/HopHarbor/bin/HopHarborHelper.exe" hop --server iran --host %h --port %p')
+        self.assertIn(options['stricthostkeychecking'], ('true', 'yes'))
+        self.assertIn(options['updatehostkeys'], ('false', 'no'))
+        self.assertEqual(options['identityagent'], 'none')
+        self.assertEqual(options['globalknownhostsfile'], 'NUL')
 
     def test_windows_forwarding_launches_owned_native_module_with_port_only_config(self):
         with mock.patch.object(pm, 'port_open', return_value=False), \

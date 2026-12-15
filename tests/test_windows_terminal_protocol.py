@@ -1,10 +1,14 @@
 """Private worker data must never be printed by native qualification diagnostics."""
+import hashlib
+import json
 from pathlib import Path
 import subprocess
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from windows_terminal_native import check_conpty, worker_event
+from windows_terminal_native import check_conpty, worker_event, write_report
 
 
 class WorkerProtocolTests(unittest.TestCase):
@@ -25,3 +29,16 @@ class WorkerProtocolTests(unittest.TestCase):
                 check_conpty(Path('.'))
             names = [name for bit, name in ((1, 'stdin'), (2, 'stdout'), (4, 'stderr')) if mask & bit]
             self.assertEqual(str(error.exception), 'ConPTY client missing console handles: ' + ', '.join(names))
+
+    def test_failure_report_retains_other_cases_without_qualifying_the_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(portable=root / 'package.zip', report=root / 'report.json')
+            args.portable.write_bytes(b'fixture')
+            cases = [dict(case='firewall-route', result='failed'), dict(case='webview2', result='passed')]
+            write_report(args, cases, [], ok=False)
+            evidence = json.loads(args.report.read_text())
+            self.assertFalse(evidence['ok'])
+            self.assertTrue(evidence['webview2'])
+            self.assertEqual(evidence['cases'], cases)
+            self.assertEqual(evidence['package_sha256'], hashlib.sha256(b'fixture').hexdigest())

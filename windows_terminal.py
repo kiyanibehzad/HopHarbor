@@ -202,6 +202,8 @@ def run(data, ident, loopback_only=False):
                    PM_DATA_DIR=str(data), PM_SERVER_ID=ident, HOPHARBOR_APP=str(app),
                    HOPHARBOR_TERMINAL_SCOPE=scope.name, SSH_ASKPASS=str(app / 'bin' / 'HopHarborHelper.exe'),
                    SSH_ASKPASS_REQUIRE='force', DISPLAY='HopHarbor')
+        if loopback_only:
+            env['HOPHARBOR_TERMINAL_PROBE'] = '1'
         env.update(proof.begin(child))
         argv = [ssh, '-F', str(config), '-tt', '-e', 'none', '-o', 'ClearAllForwardings=yes',
                 '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no', *proof.options(), 'pm_' + ident]

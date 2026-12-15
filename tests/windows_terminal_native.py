@@ -25,6 +25,13 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
+PROXY_MARKERS = ('hop-entered', 'scope-selected', 'proxy-files-validated', 'proxy-stdio-ready',
+                 'proxy-stderr-isolated', 'proxy-stderr-redirected', 'proxy-attributes-ready', 'proxy-child-started',
+                 'password-request', 'password-jump-id', 'password-supplied', 'passphrase-request',
+                 'passphrase-supplied', 'proxy-child-exit-zero', 'proxy-child-exit-error')
+UI_STAGES = ('panel', 'saved-session', 'authenticate', 'paste', 'resume', 'duplicate', 'reconnect',
+             'disconnect', 'connect', 'close-duplicate', 'hide-reopen', 'close-all', 'complete')
+
 
 def unpack(package, app, native):
     spec = importlib.util.spec_from_file_location('builder', ROOT / 'packaging/build_windows.py')
@@ -91,7 +98,7 @@ def worker_event(line, authenticated):
     return event
 
 
-async def qualify(args, data, app, native, lifetime):
+async def qualify(args, data, app, native, lifetime, cases):
     import asyncssh
     import manager as pm
 
@@ -99,6 +106,9 @@ async def qualify(args, data, app, native, lifetime):
     client_key = asyncssh.generate_private_key('ssh-rsa', key_size=2048)
     edge_key, jump_key = (asyncssh.generate_private_key('ssh-ed25519') for _ in range(2))
     counters = {'accepted_input': 0, 'forbidden_input': 0, 'jump_password': 0, 'resize': 0}
+    for role in ('jump', 'edge'):
+        for stage in ('tcp', 'auth', 'key_valid', 'password_attempt', 'forward', 'disconnected'):
+            counters[f'{role}_{stage}'] = 0
     ports = {}
     direct_name, jump_name, edge_name = ('term_' + role + '_' + secrets.token_hex(8) for role in ('direct', 'jump', 'edge'))
 
@@ -134,11 +144,17 @@ async def qualify(args, data, app, native, lifetime):
     class Server(asyncssh.SSHServer):
         def __init__(self, jump):
             self.jump = jump
+            self.role = "jump" if jump else "edge"
 
         def connection_made(self, connection):
             self.connection = connection
+            counters[self.role + '_tcp'] += 1
+
+        def connection_lost(self, exc):
+            counters[self.role + '_disconnected'] += 1
 
         def begin_auth(self, username):
+            counters[self.role + "_auth"] += 1
             self.connection.send_auth_banner('Synthetic authentication banner\r\n')
             return True
 
@@ -147,12 +163,16 @@ async def qualify(args, data, app, native, lifetime):
 
         async def validate_public_key(self, username, key):
             await asyncio.sleep(.15)
-            return username == 'fixture' and key.get_fingerprint() == client_key.get_fingerprint()
+            ok = username == 'fixture' and key.get_fingerprint() == client_key.get_fingerprint()
+            if ok:
+                counters[self.role + '_key_valid'] += 1
+            return ok
 
         def password_auth_supported(self):
             return self.jump
 
         def validate_password(self, username, candidate):
+            counters[self.role + '_password_attempt'] += 1
             ok = username == 'fixture' and secrets.compare_digest(candidate, password)
             if ok:
                 counters['jump_password'] += 1
@@ -162,7 +182,10 @@ async def qualify(args, data, app, native, lifetime):
             return Shell()
 
         def connection_requested(self, host, port, *_):
-            return host == '127.0.0.1' and port == ports['edge' if self.jump else 'echo']
+            ok = host == '127.0.0.1' and port == ports['edge' if self.jump else 'echo']
+            if ok:
+                counters[self.role + '_forward'] += 1
+            return ok
 
     async def echo(reader, writer):
         try:
@@ -204,7 +227,11 @@ async def qualify(args, data, app, native, lifetime):
         if status['has_password'] or status['has_key_passphrase']:
             raise ValueError('Synthetic credential ID collision')
         lifetime.callback(vault, 'delete', ident)
-        vault('put', ident, **secret)
+        if not vault('put', ident, **secret)['ok']:
+            raise ValueError('Synthetic credential write failed')
+        saved = vault('has', ident)
+        if saved['has_password'] != ('password' in secret) or saved['has_key_passphrase'] != ('key_passphrase' in secret):
+            raise ValueError('Synthetic credential presence mismatch')
 
     http = pm.http.server.ThreadingHTTPServer(('127.0.0.1', 0), pm.Handler)
     lifetime.callback(http.server_close)
@@ -246,12 +273,18 @@ async def qualify(args, data, app, native, lifetime):
         await writer.drain()
         assert await asyncio.wait_for(reader.readexactly(5), 5) == b'owned' and independent.poll() is None
 
-    async def worker(ident, negative=False):
+    probe = data / 'runtime' / 'terminal-probe'
+    native.ensure_private_directory(probe, exist_ok=False)
+    failures = []
+
+    async def worker(ident, state, negative):
         proc = await asyncio.create_subprocess_exec(str(app / 'runtime/python.exe'), '-B', str(app / 'windows_terminal.py'),
             str(data), ident, '--loopback-only', stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         async def send(action, **fields):
             proc.stdin.write((json.dumps(dict(action=action, **fields)) + '\n').encode())
             await proc.stdin.drain()
+        initial_resize = counters['resize']
+        state.update(worker_started=True, authenticated=False, sent_probe=False)
         try:
             await send('input', data=base64.b64encode(b'STALE\r').decode())
             auth = False
@@ -259,21 +292,31 @@ async def qualify(args, data, app, native, lifetime):
             sent = False
             async with asyncio.timeout(38):
                 while line := await proc.stdout.readline():
+                    state['phase'] = 'decode-event'
+                    state['event_bytes'] = len(line)
                     event = worker_event(line, auth)
+                    state['phase'] = 'process-event'
+                    state['event'] = event['type']
                     if event['type'] == 'authenticated':
                         assert not negative and not auth
-                        auth = True
+                        auth = state['authenticated'] = True
                     elif event['type'] == 'output':
                         assert auth
                         received.extend(base64.b64decode(event['data'], validate=True))
                         if b'FIXTURE-READY' in received and not sent:
-                            sent = True
+                            sent = state['sent_probe'] = True
                             await send('resize', cols=101, rows=33)
                             await send('input', data=base64.b64encode(b'probe\r').decode())
                         if b'FIXTURE-RECEIVED' in received:
+                            state['phase'] = 'remote-resize'
+                            async with asyncio.timeout(5):
+                                while counters['resize'] == initial_resize:
+                                    await asyncio.sleep(.05)
                             return
                     elif event['type'] in ('error', 'exit'):
-                        assert negative and not auth
+                        if event['type'] == 'exit' and type(event.get('code')) is int:
+                            state['ssh_exit'] = event['code']
+                        assert negative and not auth and state.get('ssh_exit') != 0
                         return
                 raise ValueError('Worker closed without a terminal result')
         finally:
@@ -283,27 +326,87 @@ async def qualify(args, data, app, native, lifetime):
             except asyncio.TimeoutError:
                 proc.kill()
                 await proc.wait()
+                state['worker_killed'] = True
                 raise
+            finally:
+                state['worker_exit'] = proc.returncode
+
+    async def run_case(name, action, *, required=(), absent=(), required_stages=()):
+        # Continue independent synthetic cases after failures, without emitting
+        # exception messages, terminal data, paths, session IDs or credential values.
+        for marker in PROXY_MARKERS:
+            (probe / marker).unlink(missing_ok=True)
+        before = counters.copy()
+        state = {}
+        failure = None
+        try:
+            await action(state)
+        except TimeoutError:
+            failure = 'timeout'
+        except Exception:
+            failure = 'failed'
+        try:
+            await forward_alive()
+            forward_ok = True
+        except (OSError, TimeoutError, AssertionError, asyncio.IncompleteReadError):
+            forward_ok = False
+        missing = [k for k in required if counters[k] == before[k]]
+        unexpected = [k for k in absent if counters[k] != before[k]]
+        inputs = counters['accepted_input'] - before['accepted_input']
+        input_ok = ('accepted_input' not in required or inputs == 1) and counters['forbidden_input'] == 0
+        pins_ok = (data / 'known_hosts').read_text(encoding='utf-8') == expected_pins
+        scopes = len(list((data / 'runtime').glob('hh-proof-*')))
+        markers = [k for k in PROXY_MARKERS if (probe / k).is_file()]
+        missing_stages = [k for k in required_stages if k not in markers]
+        if failure or missing or unexpected or missing_stages or not (input_ok and pins_ok and forward_ok) or scopes:
+            failures.append(name)
+        evidence = dict(case=name, result=failure or ('failed' if name in failures else 'passed'),
+                        state=state, stages=markers, missing_stages=missing_stages, pins_intact=pins_ok, input_ok=input_ok,
+                        requests={k: v - before[k] for k, v in counters.items() if v != before[k]},
+                        required_missing=missing, unexpected=unexpected, proof_scopes=scopes,
+                        independent_forward_ok=forward_ok, independent_forward_exit=independent.poll())
+        cases.append(evidence)
+        print(json.dumps(evidence), flush=True)
+
+    async def ssh_case(name, ident, *, required, absent=(), required_stages=(), negative=False):
+        await run_case(name, lambda state: worker(ident, state, negative), required=required, absent=absent,
+                       required_stages=required_stages)
 
     await forward_alive()
     original_config = (data / 'ssh_config').read_text(encoding='utf-8')
+    expected_pins = pins_text
     native.atomic_write(data / 'ssh_config', 'Host *\n  HostName 127.0.0.1\n  Port 1\n')
     try:
-        await worker(direct_name)
-        await worker(edge_name)
-        assert counters['accepted_input'] == 2 and counters['jump_password'] > 0 and counters['resize'] > 0
-        native.atomic_write(data / 'known_hosts', pins[0] + '\n')
-        await worker(edge_name, negative=True)
-        assert (data / 'known_hosts').read_text(encoding='utf-8') == pins[0] + '\n'
+        await ssh_case('direct-key', direct_name, required=('edge_key_valid', 'accepted_input', 'resize'))
+        await ssh_case('direct-firewall-password', jump_name, required=('jump_password', 'accepted_input', 'resize'))
+        await ssh_case('firewall-route', edge_name, required=('jump_password', 'jump_forward', 'edge_key_valid',
+                                                              'accepted_input', 'resize'),
+                       required_stages=('scope-selected', 'proxy-child-started', 'password-jump-id',
+                                        'password-supplied', 'passphrase-supplied'))
+        try:
+            vault('put', jump_name, password=secrets.token_urlsafe(24))
+            await ssh_case('rejected-firewall-password', edge_name, negative=True,
+                           required=('jump_password_attempt',), absent=('jump_password', 'jump_forward', 'edge_tcp'))
+        finally:
+            vault('put', jump_name, password=password)
+        expected_pins = pins[0] + '\n'
+        native.atomic_write(data / 'known_hosts', expected_pins)
+        await ssh_case('unpinned-firewall', edge_name, negative=True, required=('jump_tcp',),
+                       absent=('jump_auth', 'jump_password_attempt', 'jump_forward', 'edge_tcp'))
+        expected_pins = pins[1] + '\n'
+        native.atomic_write(data / 'known_hosts', expected_pins)
+        await ssh_case('unpinned-destination', edge_name, negative=True, required=('jump_password', 'jump_forward', 'edge_tcp'),
+                       absent=('edge_auth', 'edge_key_valid', 'accepted_input'))
     finally:
         native.atomic_write(data / 'ssh_config', original_config)
-        native.atomic_write(data / 'known_hosts', pins_text)
-    await forward_alive()
+        expected_pins = pins_text
+        native.atomic_write(data / 'known_hosts', expected_pins)
     checks = ['ConPTY owns stdin, stdout and stderr with redirected worker pipes',
               'Native ConPTY login with encrypted key', 'Password Firewall and independent route snapshot',
-              'Unpinned Firewall rejected', 'Pre-authentication input discarded', 'Remote PTY resize and I/O',
-              'Existing forward kept the same open stream across tab teardown']
-    if not args.worker_only:
+              'Rejected Firewall password and unpinned Firewall and destination', 'Pre-authentication input discarded',
+              'Remote PTY resize and I/O', 'Existing forward kept the same open stream across tab teardown']
+
+    async def webview(state):
         ui = await asyncio.create_subprocess_exec(str(app / 'ui/HopHarbor.exe'), '--terminal-smoke-test', '--data-dir', str(data))
         try:
             await asyncio.wait_for(ui.wait(), 240)
@@ -311,10 +414,29 @@ async def qualify(args, data, app, native, lifetime):
             if ui.returncode is None:
                 ui.kill()
                 await ui.wait()
-        result = json.loads((data / 'terminal-smoke.json').read_text(encoding='utf-8'))
-        if not result['ok'] or ui.returncode:
-            raise RuntimeError('WebView2 test failed: ' + str(result.get('failure')))
+                state['ui_killed'] = True
+            state['ui_exit'] = ui.returncode
+            file = data / 'terminal-smoke.json'
+            state['ui_report'] = file.is_file()
+            if state['ui_report']:
+                result = json.loads(file.read_bytes())
+                # Only copy locally defined enums and counters into CI diagnostics.
+                if result.get('stage') in UI_STAGES:
+                    state['ui_stage'] = result['stage']
+                for key in ('workers', 'tabs', 'authenticated', 'replacements'):
+                    if type(result.get(key)) is int:
+                        state[key] = result[key]
+                for key in ('panelReady', 'terminalReady', 'terminalVerified'):
+                    if type(result.get(key)) is bool:
+                        state[key] = result[key]
+        if ui.returncode or not file.is_file() or result.get('ok') is not True:
+            raise RuntimeError('WebView2 qualification failed')
         checks.extend(result['checks'])
+
+    if not args.worker_only:
+        await run_case('webview2', webview)
+    if failures:
+        raise RuntimeError('Native qualification failed in ' + ', '.join(failures))
     assert counters['forbidden_input'] == 0
     assert not list((data / 'runtime').glob('hh-proof-*'))
     await forward_alive()
@@ -332,6 +454,7 @@ def main():
     sys.path.insert(0, str(ROOT))
     import windows_platform as native
     data = Path(tempfile.gettempdir()) / ('HopHarbor-Smoke-terminal-' + secrets.token_hex(16))
+    cases = []
     native.ensure_private_directory(data, exist_ok=False)
     try:
         app = data / 'fixture-app'
@@ -340,8 +463,12 @@ def main():
         sys.path.insert(0, str(app))
         async def test():
             async with AsyncExitStack() as lifetime:
-                return await qualify(args, data, app, native, lifetime)
+                return await qualify(args, data, app, native, lifetime, cases)
         checks = asyncio.run(test())
+    except Exception:
+        if args.report:
+            write_report(args, cases, [], ok=False)
+        raise
     finally:
         for attempt in range(30):
             try:
@@ -351,14 +478,22 @@ def main():
                 if attempt == 29:
                     raise
                 time.sleep(.25)
+    write_report(args, cases, checks, ok=True)
+
+
+def write_report(args, cases, checks, ok):
+    digest = hashlib.sha256()
     with args.portable.open('rb') as stream:
-        package_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    report = json.dumps({'ok': True, 'checks': checks, 'webview2': not args.worker_only,
-                         'package_sha256': package_digest})
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    webview2 = any(case['case'] == 'webview2' and case['result'] == 'passed' for case in cases)
+    report = json.dumps({'ok': ok, 'checks': checks, 'cases': cases, 'webview2': webview2,
+                         'package_sha256': digest.hexdigest()})
     if args.report:
         with args.report.open('x', encoding='utf-8') as stream:
             stream.write(report + '\n')
-    print(report)
+    if ok:
+        print(report)
 
 
 if __name__ == '__main__':
