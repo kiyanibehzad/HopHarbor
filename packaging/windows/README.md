@@ -23,11 +23,7 @@ choose the optional sign-in/desktop shortcuts, and open **HopHarbor** from Start
 The installers are unsigned. Both setup engines are x64; the ARM64 installer
 contains the native ARM64 app payload and targets Windows 11 ARM64.
 
-Windows remains Preview. Native Windows 11 x64, physical sleep, real OS
-network/logon/RDP transitions, SSH-agent integration and signing/reputation
-remain unverified. The synthetic SSH fixture server and installer/compiler
-engines use x64 emulation; the product controller, helper, desktop and system
-OpenSSH use native ARM64 binaries.
+Windows remains Preview. The [1.5.0 build 18 native terminal run](https://github.com/kiyanibehzad/HopHarbor/actions/runs/49533533651) passed 12 checks per architecture with the exact portable ZIPs. It exercised ConPTY, two-hop SSH and WebView2 on Windows Server 2025 x64 and Windows 11 ARM64. Setup integrity and package metadata were checked separately. Setup installation and removal, Windows 11 x64 desktop execution, physical sleep, and real network/logon/RDP transitions remain untested for this release. See the [validation record](../../docs/windows-testing.md#hopharbor-150-build-18).
 
 [Historical 1.3.2 ARM64 validation](../../docs/windows-arm64-validation-1.3.2.md)
 and [Windows 10 x64 recovery evidence](../../docs/windows-panel-recovery.md)
@@ -176,7 +172,7 @@ titlebar attribute requires Windows 11.
 
 ## Historical 1.3.0/build 10 evidence
 
-The following describes that earlier preview only; current 1.3.2 ARM64 results are
+The following describes that earlier preview only; the 1.3.2 ARM64 results are
 [recorded separately](../../docs/windows-arm64-validation-1.3.2.md).
 
 Recorded evidence for the 1.3.0 build 10 preview: 250 host

@@ -6,10 +6,18 @@ The Ubuntu installer and packages do not install a macOS app, run launchctl, mig
 
 ## Install the Ubuntu package
 
-Choose **amd64** for Intel/AMD PCs, or **arm64** for an ARM Ubuntu installation:
+From the download directory, run the command for your processor.
+
+**Intel/AMD (amd64)**
 
 ```sh
 sudo apt install ./hopharbor_1.5.0_amd64.deb
+```
+
+**ARM64 (arm64)**
+
+```sh
+sudo apt install ./hopharbor_1.5.0_arm64.deb
 ```
 
 Open **HopHarbor** from Applications. The launcher starts only `local.hopharbor.manager.service` in your own user session. The empty default configuration opens no proxy ports. Add your Sessions, verify the server host keys, then create forwarding entries on unused local ports and test them before moving any client applications.
@@ -60,7 +68,7 @@ python3 install_linux.py --gost-archive /path/to/gost_3.3.1_linux_amd64.tar.gz
 
 ## Resume recovery
 
-After a detected resume, active SSH transports are rebuilt together on their existing ports. Their proxy frontends stay running. During a bounded 90-second recovery window, failed SSH transports retry after one second and the controller checks readiness every half-second. Once a transport is ready, it resumes normal retry behavior; the normal monitor interval returns after recovery finishes or the window expires. Authentication and host-key errors remain blocked until corrected, and manually stopped forwards remain stopped.
+After a detected resume, active SSH transports are rebuilt together on their existing ports. Their proxy frontends stay running. During a bounded 90-second recovery window, failed SSH transports start with a one-second retry delay. Repeated failures increase that delay up to eight seconds. The controller checks readiness every half-second during recovery. Once a transport is ready, it resumes normal retry behavior; the normal monitor interval returns after recovery finishes or the window expires. Authentication and host-key errors remain blocked until corrected, and manually stopped forwards remain stopped.
 
 Failed loopback pool members are eligible again after one second. Recovery timing appears in the existing bounded same-day log. This improves reconnection after the network returns; it does not prevent suspend or provide continuous proxy service during sleep. See the [verification record](ubuntu-testing.md) for tested scenarios and limits.
 

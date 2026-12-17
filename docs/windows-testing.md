@@ -4,8 +4,11 @@ Historical **1.4.2/build 15** evidence is recorded in
 [native Windows 11 ARM64 validation](windows-arm64-validation-1.4.2.md).
 The [1.3.2 ARM64 record](windows-arm64-validation-1.3.2.md) and
 [Windows 10 x64 recovery validation and historical protocol deadline failure](windows-panel-recovery.md)
-remain historical. Windows stays Preview; this update has no fresh native x64
-runtime qualification.
+describe earlier releases.
+
+## HopHarbor 1.5.0, build 18
+
+The [native terminal run](https://github.com/kiyanibehzad/HopHarbor/actions/runs/49533533651) passed 12 checks on each architecture using the official portable ZIP. The x64 runner used Windows Server 2025 (`windows-2025`), and the ARM64 runner used Windows 11 (`windows-11-arm`). The checks covered ConPTY, direct and two-hop SSH, and the packaged WebView2 terminal. Setup installation and removal and Windows 11 x64 desktop execution remain untested for this release.
 
 ## Historical 1.3.0/build 10 candidate validation
 
@@ -75,8 +78,7 @@ scopes. Private reports and machine details stay outside the public checkout.
 
 Use a matching Windows x64 or ARM64 runner with the system OpenSSH Client,
 WebView2 Runtime and a signed-in interactive desktop for the UI checks. Run
-the test driver with Python 3.11 or newer and AsyncSSH 2.24.1 in a test-only
-environment. The app uses its packaged native Python and the system OpenSSH.
+the test driver with Python 3.11 or newer in a test-only environment. The hosted run used Python 3.13.17 and [AsyncSSH 2.24.2 with pinned dependencies](../.github/scripts/windows-native-requirements.txt). The app uses its packaged native Python and the system OpenSSH.
 The fixture creates a fresh private temporary directory, random credential
 names, two loopback SSH endpoints and an echo listener. It erases its own
 credentials and files at the end.

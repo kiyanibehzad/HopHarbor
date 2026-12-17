@@ -1,12 +1,10 @@
 # Windows signing readiness and experimental builds
 
 Status: **unsigned build trial authorized; SignPath not accepted or configured** (7 November 2026).
-The published Windows 1.4.2/build 15 packages remain unsigned Preview artifacts.
+The Windows 1.4.2/build 15 packages were published as unsigned Preview artifacts.
 No SignPath sponsorship, certificate issuance or signed release is claimed.
 The manual [experimental unsigned workflow](../../.github/workflows/windows-unsigned-candidate.yml)
-is enabled for review evidence. The [successful ARM64/x64 run](https://github.com/kiyanibehzad/HopHarbor/actions/runs/42362741736)
-and [downloaded artifact/source audit](unsigned-ci-validation.md) provide the
-current unsigned build evidence. Earlier failed attempts remain documented. The signing workflow
+is enabled for review evidence. For 1.5.0/build 18, the [official unsigned build](https://github.com/kiyanibehzad/HopHarbor/actions/runs/49532869242) produced both architecture ZIPs and Setup files. The [separate native terminal run](https://github.com/kiyanibehzad/HopHarbor/actions/runs/49533533651) tested the portable ZIPs. The [November 2026 ARM64/x64 trial](https://github.com/kiyanibehzad/HopHarbor/actions/runs/42362741736) and its [artifact/source audit](unsigned-ci-validation.md) record the earlier build evidence. Earlier failed attempts remain documented. The signing workflow
 retains its literal false guard and cannot run signing jobs.
 
 ## Proposed trust boundary

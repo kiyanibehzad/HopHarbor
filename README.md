@@ -23,7 +23,7 @@ The macOS, Ubuntu and Windows Preview desktop panels include a tabbed SSH Termin
 | --- | --- | --- | --- |
 | **macOS 13 or later** | **Apple Silicon / arm64** | 1.5.0 · build 18 (source) | [Build from source](#macos) |
 | **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** or **ARM64 / arm64** | 1.5.0 · build 18 | [Download a .deb package](#ubuntu-2604-lts) or [install from source](docs/ubuntu.md#install-from-reviewed-source-instead) |
-| **Windows Preview** | Windows 11 ARM64 or Windows 10/11 x64 | 1.5.0 · build 18 | [Setup and ZIP guide](packaging/windows/README.md) |
+| **Windows Preview** | Windows 11 (x64 or ARM64), Windows 10 22H2 (x64 compatibility target) | 1.5.0 · build 18 | [Setup and ZIP guide](packaging/windows/README.md) |
 
 The macOS installer targets Apple Silicon. See the [release notes](docs/release-1.5.0.md) for the scope of platform validation.
 
@@ -74,7 +74,7 @@ python3 install.py
 open "$HOME/Applications/HopHarbor.app"
 ```
 
-The installer builds the native app and Keychain helper, installs a per-user LaunchAgent, and starts the controller. It runs as your ordinary user without `sudo`. Local source builds are not Apple-notarized releases. A working SSH account with TCP forwarding allowed is required on every server in a connection chain.
+The installer builds the native app and Keychain helper, installs a per-user LaunchAgent, and starts the controller. It runs as your ordinary user without `sudo`. An upgrade stops the current macOS service and interrupts its connections, including with `--no-start`. If HopHarbor provides your Internet access, verify an independent connection first. Local source builds are not Apple-notarized releases. A working SSH account with TCP forwarding allowed is required on every server in a connection chain.
 
 [macOS file locations and advanced installation options](#macos-installation-details) · [Create your first Session](#first-session)
 
@@ -181,7 +181,7 @@ The installer embeds that absolute data-directory path in the signed app's `HopH
 
 ## First Session
 
-1. Open HopHarbor from Applications, its Dock icon, or the menu bar.
+1. Open HopHarbor from Applications, from Start on Windows, or from the Dock or menu bar on macOS.
 2. Add a **Session** with a display name, hostname, SSH port, username, and authentication method.
 3. Add its verified server public host key in the advanced Session settings.
 4. If another SSH server is needed to reach it, create that intermediary Session first and select it as the **Firewall**.
@@ -205,7 +205,7 @@ The authentication choices match the Session editor:
 | **Password** | The SSH account's server password. |
 | **PublicKey + Password** | A private-key file plus the server password; an optional key passphrase is also supported. |
 
-Both key modes accept an optional key passphrase. PublicKey + Password additionally makes the account password available when the server's authentication policy requires it. Passwords and passphrases are stored in macOS Keychain; they are not placed in JSON configuration or returned by the status API. The JSON/API values are `agent`, `key`, `password` and `key_password`. Keep private-key files in a private location owned by your macOS user.
+Both key modes accept an optional key passphrase. PublicKey + Password additionally makes the account password available when the server's authentication policy requires it. Passwords and passphrases are stored in macOS Keychain, Ubuntu Secret Service, or Windows Credential Manager. Configuration JSON and status responses omit these secrets. The JSON/API values are `agent`, `key`, `password` and `key_password`. Keep private-key files in a private location owned by your operating-system user.
 
 An agent key available in an interactive terminal may not be available immediately after a new login. Test automatic startup with the authentication method you intend to use. Arrange valid access to every Session in a Firewall chain before enabling unattended operation.
 
@@ -217,7 +217,7 @@ An agent key available in an interactive terminal may not be available immediate
 | HTTP | A local HTTP proxy; HTTPS destinations use CONNECT. | HTTP proxy at the displayed local address. |
 | TCP forward | One fixed destination host and port reached from the SSH server. | Connect directly to the displayed local port. |
 
-All client-facing local listeners bind to `127.0.0.1`. They serve applications on the same Mac, not other LAN devices.
+All client-facing local listeners bind to `127.0.0.1`. They serve applications on the same computer.
 
 An HTTP proxy's local address uses `http://` even for an `https://` destination. The local listener is not a TLS-terminating HTTPS proxy. To keep an HTTP proxy already running on a server, use a TCP forward to its remote address and port; that upstream proxy retains its own protocol and authentication.
 
@@ -228,7 +228,7 @@ curl --proxy socks5h://127.0.0.1:18080 https://example.com/
 curl --proxy http://127.0.0.1:18081 https://example.com/
 ```
 
-These are examples for forwards you have created; they do not create connections themselves.
+Run these commands after creating the corresponding forwards in HopHarbor. Use `curl.exe` in Windows PowerShell.
 
 ## Status and recovery
 
@@ -236,13 +236,13 @@ Status distinguishes stopped, starting, connected, degraded, and error states. C
 
 For a generic TCP forward, a listener test verifies only that the local port accepts a connection. It cannot establish the health of an arbitrary application beyond that port; the test result states this limitation.
 
-SSH keepalives detect an unresponsive SSH connection. Failed processes normally restart with a 5–60 second delay; authentication and host-key failures wait for correction. The background service checks for sleep/resume every three seconds using the macOS kernel wake timestamp or Linux suspend-aware clocks. After a confirmed resume, it signals active SSH transports together and waits against shared termination deadlines, preserving their local ports and the running proxy frontends.
+SSH keepalives detect an unresponsive SSH connection. Failed processes normally restart with a 5–60 second delay; authentication and host-key failures wait for correction. The background service checks for sleep/resume every three seconds using the macOS kernel wake timestamp or suspend-aware clocks on Linux and Windows. After a confirmed resume, it signals active SSH transports together and waits against shared termination deadlines, preserving their local ports and the running proxy frontends.
 
-For up to 90 seconds after resume, unsuccessful SSH transports retry after one second and the monitor checks every half-second. Each transport returns to the normal retry policy when it becomes ready; the monitor returns to its normal interval when recovery completes or the window expires. Stopped forwards remain stopped and credential/host-key blocks remain. A temporarily failed loopback pool member becomes eligible again after one second, so a recovered transport does not remain excluded for ten seconds. Recovery duration is recorded in the existing bounded log. Network availability and authentication still affect recovery time; existing client connections may need to reconnect. This does not prevent system sleep or keep a proxy usable while the computer is asleep.
+For up to 90 seconds after resume, unsuccessful SSH transports start with a one-second retry delay. Repeated failures increase that delay up to eight seconds. The monitor checks every half-second during recovery. Each transport returns to the normal retry policy when it becomes ready; the monitor returns to its normal interval when recovery completes or the window expires. Stopped forwards remain stopped and credential/host-key blocks remain. A temporarily failed loopback pool member becomes eligible again after one second, so a recovered transport does not remain excluded for ten seconds. Recovery duration is recorded in the existing bounded log. Network availability and authentication still affect recovery time; existing client connections may need to reconnect. This does not prevent system sleep or keep a proxy usable while the computer is asleep.
 
 Errors belong to the process that produced them: a successfully started replacement clears its predecessor's status error, and late output from that predecessor cannot overwrite the new state. Client-request errors from the proxy are recorded in today's bounded **Logs** history, separate from persistent component/startup errors. Recovery does not erase that history.
 
-Disconnect a forward before editing it. Stop dependent forwards before changing a Session in their route. Deleting a referenced Session is rejected.
+Disconnect a forward before changing its own settings. Session colors can change while connections are active. For a verified endpoint change, the panel asks before reconnecting the affected active connections. Other changes to SSH connection settings can require disconnecting the affected connections first. Deleting a referenced Session is rejected.
 
 ## Moving from another connection manager
 
@@ -264,11 +264,11 @@ The **Port Forwarding** view groups entries by Session and shows its Firewall ro
 
 Each Session has **Keepalive / NO-OP** settings. OpenSSH sends an encrypted server-alive request after the configured interval without receiving traffic. The defaults are 30 seconds and 3 missed replies; interval 0 disables these requests. See the [OpenSSH server-alive settings](https://man.openbsd.org/ssh_config#ServerAliveInterval). This serves the anti-idle and failed-connection detection purpose of SecureCRT's protocol NO-OP, using OpenSSH's own mechanism. Failed SSH processes normally reconnect with a delay of 5–60 seconds, with the bounded faster recovery window after resume described above; authentication or host-key errors wait for correction. Enable automatic startup per forwarding entry if it should reconnect after the background service starts.
 
-The installer reuses an unchanged, verified Keychain helper so ordinary interface/controller updates preserve its existing Keychain approval. A changed helper is rebuilt and may require access approval again.
+On macOS, the installer reuses an unchanged, verified Keychain helper so ordinary interface/controller updates preserve its existing Keychain approval. A changed helper is rebuilt and may require access approval again.
 
 ## Background service and removal
 
-Closing the panel keeps its Dock icon available; click it to reopen the panel. Choosing **Quit** from the Dock, pressing **Command-Q**, or choosing **Keep in Menu Bar** hides the panel and its running Dock icon while keeping the HopHarbor menu bar icon available. The menu bar uses a monochrome version of the HopHarbor H mark that follows macOS light, dark, and selected states. The Dock keeps the full-color app icon. Choose **Open HopHarbor** from that icon to restore the panel and Dock access. The hidden panel releases its web view and stops polling for status.
+On macOS, closing the panel keeps its Dock icon available; click it to reopen the panel. Choosing **Quit** from the Dock, pressing **Command-Q**, or choosing **Keep in Menu Bar** hides the panel and its running Dock icon while keeping the HopHarbor menu bar icon available. The menu bar uses a monochrome version of the HopHarbor H mark that follows macOS light, dark, and selected states. The Dock keeps the full-color app icon. Choose **Open HopHarbor** from that icon to restore the panel and Dock access. The hidden panel releases its web view and stops polling for status.
 
 Choose **Quit Menu Bar App** to exit the interface and remove its menu bar icon. All of these actions leave the background SSH service running. Use **Disconnect** to stop a particular port forward. macOS logout, restart, and shutdown are allowed to terminate the interface normally.
 
@@ -308,7 +308,7 @@ python3 -m unittest discover -s tests -v
 
 Tests that inspect SSH configuration use `ssh -G`, which expands configuration without contacting a remote server.
 
-For the bounded integration test, first fetch the same pinned GOST binary into the ignored source `bin` directory:
+For the macOS loopback integration test, first fetch the same pinned GOST binary into the ignored source `bin` directory:
 
 ```sh
 python3 -c 'from pathlib import Path; import install; Path("bin").mkdir(exist_ok=True); install.fetch_gost(Path("bin/gost"))'
