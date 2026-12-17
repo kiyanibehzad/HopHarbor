@@ -38,11 +38,11 @@ version `1.4.2.15`.
 
 | GitHub artifact | Envelope bytes | Envelope SHA-256 |
 | --- | ---: | --- |
-| [ARM64 · 13570660369](https://github.com/kiyanibehzad/HopHarbor/actions/runs/42362741736/artifacts/13570660369) | 167552828 | `6046231c8a5bbe11934fdc778a4088e446bd53569308233126519a85535c2b14` |
-| [x64 · 13570119451](https://github.com/kiyanibehzad/HopHarbor/actions/runs/42362741736/artifacts/13570119451) | 177581710 | `331728ed87fe091ad0c81057d8ee5fcfec14b31fb1638ef9189e517b199a607e` |
+| ARM64 · 13570660369 | 167552828 | `6046231c8a5bbe11934fdc778a4088e446bd53569308233126519a85535c2b14` |
+| x64 · 13570119451 | 177581710 | `331728ed87fe091ad0c81057d8ee5fcfec14b31fb1638ef9189e517b199a607e` |
 
-Artifacts have **14-day retention**, expiring 21 November 2026, and GitHub may
-require sign-in to download. The run and pinned workflow provide origin context;
+The artifacts had **14-day retention** and expired on 21 November 2026.
+The run and pinned workflow provide origin context;
 a locally re-uploaded file or a hash alone is not a substitute for SignPath's
 trusted-build integration.
 
