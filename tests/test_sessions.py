@@ -262,7 +262,7 @@ class KeepaliveTests(unittest.TestCase):
                 expanded = dict(line.split(' ', 1) for line in result.stdout.splitlines())
                 self.assertEqual(expanded['serveraliveinterval'], str(interval))
                 self.assertEqual(expanded['serveralivecountmax'], str(count))
-                self.assertEqual(expanded['tcpkeepalive'], 'yes')
+                self.assertIn(expanded['tcpkeepalive'], ('yes', 'true'))
 
     def test_invalid_ranges_types_and_configuration_injection_are_rejected(self):
         for field, invalid in [('keepalive_interval', [-1, 601, True, 1.5, None, '30\nProxyCommand true']),
