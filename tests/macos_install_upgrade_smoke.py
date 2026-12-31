@@ -110,7 +110,7 @@ def main():
         subprocess.run(['/usr/bin/tar', '-xf', str(tar), '-C', str(previous)], check=True)
         fresh_label = 'local.hopharbor.test.install.' + uuid.uuid4().hex
         upgrade_label = 'local.hopharbor.test.upgrade.' + uuid.uuid4().hex
-        new_version, _ = stage(ROOT, scratch / 'fresh-home', fresh_label, archive)
+        new_version, fresh = stage(ROOT, scratch / 'fresh-home', fresh_label, archive)
         old_version, data = stage(previous, scratch / 'upgrade-home', upgrade_label, archive)
         fixtures = {
             'config.json': json.dumps({'servers': [{'id': 'synthetic_stopped',
@@ -125,11 +125,14 @@ def main():
         helper = data / 'app/bin/keychain-helper'
         before_helper = helper.read_bytes()
         upgraded_version, after = stage(ROOT, scratch / 'upgrade-home', upgrade_label, archive)
-        assert new_version == upgraded_version == ('1.5.0', 18)
-        assert old_version == ('1.4.4', 17)
+        assert new_version == upgraded_version == ('1.5.1', 19)
+        assert old_version == ('1.5.0', 18)
         assert after == data
         assert all((data / name).read_bytes() == value for name, value in fixtures.items())
         assert helper.read_bytes() == before_helper
+        for data_root in (fresh, after):
+            for name in ('mac_askpass.py', 'mac_recovery.py'):
+                assert (data_root / 'app' / name).read_bytes() == (ROOT / name).read_bytes(), name
         result = dict(fresh_version=new_version, previous_version=old_version,
                       upgraded_version=upgraded_version, network_download=False, sha_verified_gost=True,
                       native_signature=True, arm64=True, terminal_assets_exact=True, controller_payload_exact=True,

@@ -11,6 +11,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 API = 'https://api.github.com/repos/kiyanibehzad/HopHarbor/releases/latest'
+MACOS_API = API.removesuffix('/latest') + '?per_page=5'
 RELEASES = 'https://github.com/kiyanibehzad/HopHarbor/releases'
 INTERVAL = 24 * 3600
 
@@ -34,9 +35,31 @@ def interpret(document, current):
             'latest_version': tag.lstrip('v'), 'url': url}
 
 
+def latest_macos_release(entries, current):
+    if not isinstance(entries, list):
+        raise ValueError('Expected a list of releases.')
+    matches = []
+    for entry in entries:
+        try:
+            status = interpret(entry, current)
+        except ValueError:
+            continue
+        asset_name = 'HopHarbor-' + status['latest_version'] + '-macos-source.zip'
+        assets = entry.get('assets')
+        if isinstance(assets, list) and any(isinstance(asset, dict)
+                                            and asset.get('name') == asset_name
+                                            and asset.get('state') == 'uploaded'
+                                            for asset in assets):
+            matches.append(entry)
+    if not matches:
+        raise ValueError('No stable macOS source release.')
+    return max(matches, key=lambda entry: version_tuple(entry['tag_name']))
+
+
 class ReleaseChecker:
-    def __init__(self, path, current, write, opener=None, clock=time.time):
+    def __init__(self, path, current, write, opener=None, clock=time.time, *, macos=False):
         self.path, self.current, self.write = path, current, write
+        self.macos = macos
         self.opener, self.clock = opener or urllib.request.build_opener(NoRedirect).open, clock
         self.lock = threading.Lock()
         self.running = False
@@ -74,15 +97,19 @@ class ReleaseChecker:
         stamp, document = self.last_attempt, None
         result = {'status': 'unavailable', 'url': RELEASES, 'checked_at': stamp}
         try:
-            request = urllib.request.Request(API, headers={'Accept': 'application/vnd.github+json',
-                                                          'User-Agent': 'HopHarbor-release-notice'})
+            endpoint = MACOS_API if self.macos else API
+            limit = 262144 if self.macos else 65536
+            request = urllib.request.Request(endpoint, headers={'Accept': 'application/vnd.github+json',
+                                                               'User-Agent': 'HopHarbor-release-notice'})
             with self.opener(request, timeout=5) as response:
-                if response.geturl() != API:
+                if response.geturl() != endpoint:
                     raise ValueError('Unexpected API redirect.')
-                raw = response.read(65537)
-            if len(raw) > 65536:
+                raw = response.read(limit + 1)
+            if len(raw) > limit:
                 raise ValueError('Release response too large.')
             candidate = json.loads(raw)
+            if self.macos:
+                candidate = latest_macos_release(candidate, self.current)
             result = dict(interpret(candidate, self.current), checked_at=stamp)
             document = {key: candidate[key] for key in ('draft', 'prerelease', 'tag_name', 'html_url')}
         except Exception:

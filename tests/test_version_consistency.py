@@ -31,12 +31,12 @@ class VersionConsistencyTests(unittest.TestCase):
     def test_controller_and_platform_metadata_agree(self):
         backend = constants(ROOT / 'manager.py')
         expected = backend['VERSION'], str(backend['BUILD'])
-        self.assertEqual((backend['MAC_VERSION'], str(backend['MAC_BUILD'])), expected)
+        expected_mac = backend['MAC_VERSION'], str(backend['MAC_BUILD'])
         linux = constants(ROOT / 'linux_desktop.py')
         self.assertEqual((linux['VERSION'], str(linux['BUILD'])), expected)
         with (ROOT / 'packaging/Info.plist').open('rb') as source:
             mac = plistlib.load(source)
-        self.assertEqual((mac['CFBundleShortVersionString'], mac['CFBundleVersion']), expected)
+        self.assertEqual((mac['CFBundleShortVersionString'], mac['CFBundleVersion']), expected_mac)
         windows = constants(ROOT / 'packaging/build_windows.py')
         self.assertEqual((windows['VERSION'], str(windows['BUILD'])), expected)
         for project in (ROOT / 'packaging/windows').glob('*/*.csproj'):

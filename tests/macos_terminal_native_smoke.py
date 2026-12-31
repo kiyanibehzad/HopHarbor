@@ -75,7 +75,8 @@ def prepare_runtime(data, app, firewall, target, ports):
     data.mkdir(mode=0o700)
     (data / 'runtime').mkdir(mode=0o700)
     app.mkdir(mode=0o700)
-    for name in ('manager.py', 'askpass.py', 'ssh_hop.py', 'log_policy.py', 'wake_monitor.py',
+    for name in ('manager.py', 'askpass.py', 'mac_askpass.py', 'mac_recovery.py', 'ssh_hop.py',
+                 'log_policy.py', 'wake_monitor.py',
                  'agent_environment.py', 'session_tools.py', 'configuration_portability.py', 'release_check.py'):
         shutil.copy2(ROOT / name, app / name)
     records = []

@@ -40,8 +40,8 @@ from release_check import ReleaseChecker
 
 VERSION = '1.5.0'
 BUILD = 18
-MAC_VERSION = VERSION
-MAC_BUILD = BUILD
+MAC_VERSION = '1.5.1'
+MAC_BUILD = 19
 ID_RE = re.compile(r'^[a-zA-Z0-9_-]{1,64}$')
 USER_RE = re.compile(r'^[a-zA-Z0-9_][a-zA-Z0-9_.@-]{0,63}$')
 
@@ -531,7 +531,11 @@ class Manager(SessionTools, ConfigurationTools):
                     self.start(tunnel['id'])
                 except Exception as e:
                     self.log('error', str(e), tunnel['id'])
-        self.release_checker = ReleaseChecker(self.data / 'release-cache.json', VERSION, atomic_json)
+        if sys.platform == 'darwin':
+            self.release_checker = ReleaseChecker(self.data / 'release-cache-macos.json', MAC_VERSION,
+                                                  atomic_json, macos=True)
+        else:
+            self.release_checker = ReleaseChecker(self.data / 'release-cache.json', VERSION, atomic_json)
         if getattr(self, 'allow_release_network', True):
             self.release_checker.check()
         threading.Thread(target=self.watch, daemon=True).start()

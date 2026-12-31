@@ -12,7 +12,7 @@ from unittest import mock
 
 from test_security import bare_manager, base_config, pm
 from configuration_portability import export_configuration, preview, digest
-from release_check import API, RELEASES, ReleaseChecker, interpret
+from release_check import API, MACOS_API, RELEASES, ReleaseChecker, interpret
 from session_tools import EndpointFailure, EndpointProofError, classify_endpoint_failure
 
 
@@ -639,6 +639,33 @@ class ReleaseTests(unittest.TestCase):
         for document in [self.document('v1.5.0-rc1'),dict(self.document('v1.5.0'),prerelease=True),
                          dict(self.document('v1.5.0'),draft=True),dict(self.document('v1.5.0'),html_url='https://example.com')]:
             with self.assertRaises(ValueError):interpret(document,'1.4.0')
+
+    def test_macos_checks_the_newest_stable_release_with_a_downloadable_mac_asset(self):
+        def asset(version, state='uploaded'):
+            return {'name': f'HopHarbor-{version}-macos-source.zip', 'state': state}
+
+        catalog = [
+            dict(self.document('v2.0.0'), assets=[{'name': 'hopharbor_2.0.0_amd64.deb', 'state': 'uploaded'}]),
+            dict(self.document('v1.9.0'), prerelease=True, assets=[asset('1.9.0')]),
+            dict(self.document('v1.8.0'), assets=[asset('1.8.0', 'new')]),
+            dict(self.document('v1.5.0'), assets=[asset('1.5.0')]),
+            dict(self.document('v1.5.1'), assets=[asset('1.5.1')]),
+        ]
+        response = io.BytesIO(json.dumps(catalog).encode())
+        response.geturl = lambda: MACOS_API
+        opener = mock.Mock(return_value=response)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'macos-cache'
+            options = dict(opener=opener, clock=lambda: 110, macos=True)
+            checker = ReleaseChecker(path, '1.5.0', pm.atomic_json, **options)
+            checker.last_attempt = 100
+            checker._fetch()
+            self.assertEqual(opener.call_args.args[0].full_url, MACOS_API)
+            self.assertEqual(checker.snapshot()['latest_version'], '1.5.1')
+            self.assertEqual(checker.snapshot()['status'], 'available')
+            reopened = ReleaseChecker(path, '1.5.1', pm.atomic_json, **options)
+            self.assertEqual(reopened.snapshot()['status'], 'current')
+            opener.assert_called_once()
 
     def test_outage_malformed_large_and_redirect_response_are_unknown(self):
         with tempfile.TemporaryDirectory() as folder:
