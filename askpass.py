@@ -11,4 +11,7 @@ if sys.platform.startswith('linux'):
     helper = str(Path(__file__).resolve().parent / 'credentials.py')
     os.execv(sys.executable, [sys.executable, helper, 'askpass'] + sys.argv[1:])
 helper = str(Path(__file__).resolve().parent / 'bin' / 'keychain-helper')
+if sys.platform == 'darwin':
+    from mac_askpass import relay
+    raise SystemExit(relay(helper, sys.argv[1:]))
 os.execv(helper, [helper, 'askpass'] + sys.argv[1:])

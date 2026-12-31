@@ -18,6 +18,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -244,6 +245,12 @@ class Child:
             self._spawn()
 
     def _spawn(self):
+        if getattr(self, 'managed_mac', False) and not self.manager.mac_recovery.admit(
+                self, self.manager.mac_root_host(self.server_id)):
+            return
+        if getattr(self, 'managed_mac', False):
+            self.mac_socket.unlink(missing_ok=True)
+            self.mac_proof_uncertain = False
         self.generation += 1
         self.last_start = time.monotonic()
         self.ready = False
@@ -330,6 +337,8 @@ class Child:
                         self.blocked = True
                 self.manager.log('error', self.label + ': ' + line, self.tunnel_id)
         proc.stdout.close()
+        if getattr(self, 'managed_mac', False):
+            self.manager.watch_requested.set()
         if hasattr(self, 'endpoint_proof_log_complete'):
             self.endpoint_proof_log_complete.set()
 
@@ -348,7 +357,11 @@ class Child:
             self.ready = False
             self.failures = self.failures + 1 if t - self.last_start < 60 else 1
             delay = min(60, 5 * (2 ** min(self.failures - 1, 4)))
-            if self.server_id and t < self.recovery_until:
+            if getattr(self, 'managed_mac', False):
+                # A service which drops before authentication gets progressively
+                # longer delays. A previously proven transport can retry quickly.
+                delay = min(30, .5 * 2 ** min(self.failures - 1, 6))
+            elif self.server_id and t < self.recovery_until:
                 # Preserve fast initial wake recovery, then back off on repeated
                 # failures so a prolonged outage does not retry every SSH pool
                 # and its jump chain once a second for the entire 90s window.
@@ -358,7 +371,7 @@ class Child:
                 self.error = 'Process exited with code %s.' % code
                 self.error_time = t
                 self.manager.log('error', self.label + ': ' + self.error, self.tunnel_id)
-        if not self.proc and not self.blocked and t >= self.next_start:
+        if not self.proc and not self.blocked and (t >= self.next_start or getattr(self, 'managed_mac', False)):
             self.spawn()
 
     def stop(self, timeout=4):
@@ -485,6 +498,14 @@ class Manager(SessionTools, ConfigurationTools):
         self.watch_requested = threading.Event()
         self.wake_monitor = WakeMonitor()
         self.wake_recovery = None
+        if sys.platform == 'darwin':
+            from mac_recovery import Recovery
+            self.mac_recovery = Recovery(notify=self.watch_requested.set)
+            soft_limit = self.fd_limits['soft'] or 256
+            self.mac_proxy_budget = threading.BoundedSemaphore(
+                min(1536, max(1, (soft_limit - 128) // 2)) if soft_limit > 0 else 1536)
+            self.mac_controls = tempfile.TemporaryDirectory(prefix='hh-wake-', dir='/tmp')
+            self.mac_wake_log = float('-inf')
         self.child_env = dict(os.environ)
         self.child_env['LC_ALL'] = 'C'
         if sys.platform == 'win32':
@@ -753,6 +774,11 @@ class Manager(SessionTools, ConfigurationTools):
             windows_support().validate_private_file(known)
         p = self.data / 'ssh_config'
         write_private_text(p, self.ssh_config_text(known))
+    def mac_root_host(self, server_id):
+        server = self.server(server_id)
+        while server.get('jump_id'):
+            server = self.server(server['jump_id'])
+        return server['host']
 
     def ssh_config_text(self, known, hop_config=None, isolated_auth=False):
         """Render the same trust and authentication settings for forwarding and terminal SSH."""
@@ -824,6 +850,38 @@ class Manager(SessionTools, ConfigurationTools):
                 for i, p in enumerate(backend_ports)]}
         return cfg
 
+    def used_forward_ports(self):
+        used = {t['local_port'] for t in self.config['tunnels']} | {self.port}
+        for record in self.runtime.values():
+            used.update(record['ports'])
+            if record.get('queue'):
+                used.add(record['queue'].port)
+            if record.get('proof_replacement'):
+                used.add(record['proof_replacement'][0])
+            used.update(port for port, _, _ in record.get('draining_ssh', ()))
+        return used
+
+    def forward_child(self, tunnel, port, slot):
+        args = [system_executable('ssh'), '-F', str(self.data / 'ssh_config'), '-N', '-n']
+        mac = getattr(self, 'mac_recovery', None)
+        if mac:
+            control = Path(self.mac_controls.name) / uuid.uuid4().hex
+            args += ['-M', '-S', str(control), '-o', 'ControlPersist=no']
+        if tunnel['kind'] == 'local':
+            target = tunnel['remote_host']
+            if ':' in target:
+                target = '[' + target + ']'
+            args += ['-L', '127.0.0.1:%s:%s:%s' % (port, target, tunnel['remote_port'])]
+        else:
+            args += ['-D', '127.0.0.1:' + str(port)]
+        args += ['pm_' + tunnel['server_id']]
+        child = Child(args, tunnel['name'] + ' / SSH ' + str(slot + 1), self,
+                      tunnel['id'], tunnel['server_id'])
+        if mac:
+            child.managed_mac = True
+            child.mac_socket = control
+        return child
+
     def start(self, tunnel_id):
         with self.lock:
             t = self.tunnel(tunnel_id)
@@ -832,40 +890,48 @@ class Manager(SessionTools, ConfigurationTools):
             self.check_identity_setup(self.server(t['server_id']))
             if port_open(t['local_port']):
                 raise ValueError('Another application is using this port. Choose a different local port.')
-            used = {x['local_port'] for x in self.config['tunnels']} | {self.port}
-            for r in self.runtime.values():
-                used.update(r['ports'])
+            used = self.used_forward_ports()
             ports = []
             for _ in range(t['pool_size']):
                 p = reserve_port(used)
                 used.add(p)
                 ports.append(p)
-            children = []
-            for i, p in enumerate(ports):
-                args = [system_executable('ssh'), '-F', str(self.data / 'ssh_config'), '-N', '-n']
-                if t['kind'] == 'local':
-                    target = t['remote_host']
-                    if ':' in target:
-                        target = '[' + target + ']'
-                    args += ['-L', '127.0.0.1:%s:%s:%s' % (p, target, t['remote_port'])]
-                else:
-                    args += ['-D', '127.0.0.1:' + str(p)]
-                args += ['pm_' + t['server_id']]
-                children.append(Child(args, t['name'] + ' / SSH ' + str(i + 1), self, tunnel_id, t['server_id']))
+            mac = getattr(self, 'mac_recovery', None)
+            children = [self.forward_child(t, port, slot) for slot, port in enumerate(ports)]
+            queue = None
+            if mac:
+                from mac_recovery import ProxyQueue, queue_eligible
+                if queue_eligible(t):
+                    def backend_dial_failed(port):
+                        # EventLog owns its lock. This callback must not take
+                        # the manager lock while stop() joins the relay.
+                        self.logs.append({'level': 'warning', 'tunnel_id': tunnel_id,
+                                          'message': 'Verified SSH backend refused or timed out opening a local connection (port %s).' % port})
+                        self.watch_requested.set()
+                    queue = ProxyQueue(reserve_port(used), on_failure=backend_dial_failed, budget=self.mac_proxy_budget)
             cfgpath = self.data / 'runtime' / (tunnel_id + '.json')
-            if sys.platform == 'win32':
-                atomic_json(cfgpath, windows_proxy_descriptor(t, ports))
-                frontend_argv = [sys.executable, '-B', str(self.app / 'windows_proxy.py'), '--config', str(cfgpath)]
-            else:
-                atomic_json(cfgpath, self.gost_config(t, ports))
-                frontend_argv = [str(gost_executable(self.app)), '-C', str(cfgpath)]
+            try:
+                if sys.platform == 'win32':
+                    atomic_json(cfgpath, windows_proxy_descriptor(t, ports))
+                    frontend_argv = [sys.executable, '-B', str(self.app / 'windows_proxy.py'), '--config', str(cfgpath)]
+                else:
+                    # GOST never selects a raw pool member for managed queues.
+                    atomic_json(cfgpath, self.gost_config(t, [queue.port] if queue else ports))
+                    frontend_argv = [str(gost_executable(self.app)), '-C', str(cfgpath)]
+                self.stop_session_transport(t['server_id'])
+            except BaseException:
+                if queue:
+                    queue.close()
+                raise
             gost = Child(frontend_argv, t['name'] + ' / Proxy', self, tunnel_id)
-            self.stop_session_transport(t['server_id'])
-            self.runtime[tunnel_id] = {'ports': ports, 'ssh': children, 'gost': gost,
-                                       'status': 'starting', 'healthy': 0, 'last_test': None}
+            record = {'ports': ports, 'ssh': children, 'gost': gost,
+                      'status': 'starting', 'healthy': 0, 'last_test': None}
+            if queue:
+                record['queue'] = queue
+            self.runtime[tunnel_id] = record
             for c in children:
                 c.spawn()
-            # Public listener is started only after at least one SSH session is ready.
+            # Managed GOST listeners can accept traffic while the selector waits.
             self.request_watch(self.runtime[tunnel_id])
             self.log('info', 'Connection requested: ' + t['name'], tunnel_id)
 
@@ -876,7 +942,15 @@ class Manager(SessionTools, ConfigurationTools):
             if r:
                 r['stopping'] = True
                 errors = []
-                for child in [r['gost']] + r['ssh']:
+                if r.get('queue'):
+                    try:
+                        r['queue'].close()
+                    except Exception as error:
+                        errors.append(str(error))
+                children = [r['gost']] + r['ssh'] + [child for _, child, _ in r.get('draining_ssh', ())]
+                if r.get('proof_replacement'):
+                    children.append(r['proof_replacement'][1])
+                for child in children:
                     try:
                         child.stop()
                     except Exception as error:
@@ -977,8 +1051,16 @@ class Manager(SessionTools, ConfigurationTools):
                 'dependent_session_transport_count': dependent_sessions}
 
     def recover_after_wake(self):
-        """Rebuild stale transports once per confirmed kernel wake, on the same ports."""
+        """Observe macOS resume without interrupting running transports."""
         with self.lock:
+            mac = getattr(self, 'mac_recovery', None)
+            if mac:
+                mac.wake()
+                for record in self.runtime.values():
+                    if record.get('queue'):
+                        record['queue'].set_backends(())
+                self.promote_mac_wake()
+                return
             active = [r for r in self.runtime.values() if not r.get('stopping') and not r.get('bulk_pending')]
             sessions = [r for r in getattr(self, 'session_runtime', {}).values() if not r.get('stopping') and not r.get('bulk_pending')]
             proofs = list(getattr(self, 'proof_runtime', {}).values())
@@ -1015,6 +1097,19 @@ class Manager(SessionTools, ConfigurationTools):
             for c, error in errors:
                 self.log('error', 'Could not refresh SSH connection: ' + str(error), c.tunnel_id)
 
+    def promote_mac_wake(self):
+        mac = getattr(self, 'mac_recovery', None)
+        if not mac or mac.pending_wake is None:
+            return
+        queues = [record['queue'] for record in self.runtime.values() if record.get('queue')]
+        if mac.promote_wake(any(q.last_demand >= mac.pending_wake for q in queues)):
+            if mac.last_wake - self.mac_wake_log >= 12:
+                self.mac_wake_log = mac.last_wake
+                self.log('info', 'Mac resumed; checking the health of active SSH connections.')
+            for queue in queues:
+                queue.set_backends(())
+            self.watch_requested.set()
+
     def request_watch(self, record):
         # Starts publish their runtime under self.lock. Coalesce concurrent requests
         # into a single pass and bound fast polling if authentication stalls.
@@ -1024,6 +1119,20 @@ class Manager(SessionTools, ConfigurationTools):
     def watch_interval(self):
         with self.lock:
             now = time.monotonic()
+            mac = getattr(self, 'mac_recovery', None)
+            if mac:
+                if now - max(mac.last_wake, mac.network_changed_at) < 24:
+                    return .5
+                forwards = (r['ssh'] for r in self.runtime.values()
+                            if not r.get('stopping') and not r.get('bulk_pending'))
+                sessions = ([r['child']] for r in self.session_runtime.values()
+                            if not r.get('stopping') and not r.get('bulk_pending'))
+                if any(not c.blocked and (
+                           (not c.proc and now + 1 >= c.next_start)
+                           or (c.proc and not c.ready and now - c.last_start < 15))
+                       and mac.path(self.mac_root_host(c.server_id))[0]
+                       for records in (forwards, sessions) for children in records for c in children):
+                    return .5
             recovery = getattr(self, 'wake_recovery', None)
             if recovery and recovery['pending'] and now < recovery['until']:
                 return .5
@@ -1068,6 +1177,47 @@ class Manager(SessionTools, ConfigurationTools):
             self.log('info', 'SSH connections restored after wake in %.1f seconds.' %
                      (time.monotonic() - recovery['started']), tid)
 
+    def repair_unverified_pool(self, tunnel, record, healthy, host, local_forward):
+        """Prove one replacement independently before retiring a working stream."""
+        from mac_recovery import Backend
+        mac, queue = self.mac_recovery, record['queue']
+        now = time.monotonic()
+        draining = record.setdefault('draining_ssh', [])
+        for entry in draining[:]:
+            port, child, after = entry
+            if now >= after and not queue.using(port):
+                child.stop()
+                draining.remove(entry)
+        replacement = record.get('proof_replacement')
+        if mac.pending_wake is not None or not mac.path(host)[0]:
+            return None
+        if replacement is None:
+            if healthy or len(draining) >= len(record['ssh']):
+                return None
+            target = next((i for i, child in enumerate(record['ssh'])
+                           if child.proc and not child.blocked and getattr(child, 'mac_proof_uncertain', False)), None)
+            if target is None:
+                return None
+            port = reserve_port(self.used_forward_ports())
+            child = self.forward_child(tunnel, port, target)
+            record['proof_replacement'] = replacement = (port, child, target)
+            self.log('warning', 'SSH pool health proof was inconclusive; verifying one independent replacement.', tunnel['id'])
+        port, child, slot = replacement
+        old = record['ssh'][slot]
+        if not getattr(old, 'mac_proof_uncertain', False):
+            child.stop()
+            del record['proof_replacement']
+            return None
+        child.tick()
+        if (not self.listener_ready(child, port_open, port, local_forward)
+                or not mac.transport_ready(child, host, require_proof=True)):
+            return None
+        draining.append((record['ports'][slot], old, now + 1))
+        record['ports'][slot], record['ssh'][slot] = port, child
+        del record['proof_replacement']
+        self.log('info', 'Verified replacement SSH transport is serving new connections.', tunnel['id'])
+        return Backend(port, child, child.proc)
+
     def watch(self):
         while not self.wait_for_watch(self.watch_interval()):
             if hasattr(self, 'release_checker') and getattr(self, 'allow_release_network', True):
@@ -1078,6 +1228,13 @@ class Manager(SessionTools, ConfigurationTools):
                 self.stop_endpoint_proofs(only_closing=True)
                 if self.wake_monitor.resumed():
                     self.recover_after_wake()
+                else:
+                    self.promote_mac_wake()
+                mac = getattr(self, 'mac_recovery', None)
+                if mac and mac.check_network():
+                    for record in self.runtime.values():
+                        if record.get('queue'):
+                            record['queue'].set_backends(())
                 if time.monotonic() >= self.next_maintenance:
                     self.next_maintenance = time.monotonic() + 60
                     try:
@@ -1110,33 +1267,72 @@ class Manager(SessionTools, ConfigurationTools):
                         except Exception as error:
                             self.log('error', 'Could not finish stopping port forwarding: ' + str(error), tid)
                         continue
+                    queue = r.get('queue')
+                    if queue and time.monotonic() >= r.get('queue_report_at', 0):
+                        rejected, expired = r.get('queue_reported', (0, 0))
+                        counts = queue.rejected, queue.expired
+                        if counts != (rejected, expired):
+                            self.log('warning', 'Proxy queue could not serve %s connections at its limits and %s before their deadline.'
+                                     % (counts[0] - rejected, counts[1] - expired), tid)
+                            r.update(queue_reported=counts, queue_report_at=time.monotonic() + 10)
                     try:
                         for c in r['ssh']:
                             c.tick()
                     except Exception as e:
                         self.log('error', 'Port forwarding monitor error: ' + str(e), tid)
                         r['status'] = 'error'
+                        if queue:
+                            queue.set_backends(())
                         continue
                     healthy = 0
+                    ready_members = []
                     tunnel = tunnels.get(tid, {})
                     local_forward = tunnel.get('kind') == 'local'
-                    for c, p in zip(r['ssh'], r['ports']):
-                        if self.listener_ready(c, port_open, p, local_forward):
-                            c.recovery_until = 0
-                            c.failures = 0
-                            healthy += 1
+                    try:
+                        root_host = self.mac_root_host(tunnel['server_id']) if mac else None
+                        for c, p in zip(r['ssh'], r['ports']):
+                            if self.listener_ready(c, port_open, p, local_forward):
+                                if (getattr(c, 'managed_mac', False)
+                                        and not self.mac_recovery.transport_ready(
+                                            c, root_host, require_proof=bool(queue))):
+                                    continue
+                                if queue:
+                                    from mac_recovery import Backend
+                                    if not c.mac_socket.is_socket():
+                                        continue
+                                    ready_members.append(Backend(p, c, c.proc))
+                                c.recovery_until = 0
+                                c.failures = 0
+                                healthy += 1
+                        if queue:
+                            replacement = self.repair_unverified_pool(tunnel, r, healthy, root_host, local_forward)
+                            if replacement:
+                                ready_members.append(replacement)
+                                healthy += 1
+                    except Exception as error:
+                        r['status'] = 'error'
+                        if queue:
+                            queue.set_backends(())
+                        self.log('error', 'SSH health check could not finish: ' + str(error), tid)
+                        continue
                     r['healthy'] = healthy
                     if healthy < len(r['ssh']):
                         r['last_test'] = None
                     blocked = any(c.blocked for c in r['ssh'])
-                    if healthy:
+                    if queue:
+                        queue.set_backends(ready_members if self.mac_recovery.pending_wake is None else ())
+                    front = False
+                    if healthy or queue:
                         try:
                             r['gost'].tick()
                         except Exception as e:
                             self.log('error', 'Proxy process error: ' + str(e), tid)
                             r['status'] = 'error'
+                            if queue:
+                                queue.set_backends(())
                             continue
                         front = self.listener_ready(r['gost'], self.front_probe, tunnel['local_port'], local_forward)
+                    if healthy:
                         r['status'] = ('connected' if healthy == len(r['ssh']) else 'degraded') if front else 'starting'
                     else:
                         r['status'] = 'error' if blocked else 'starting'
@@ -1186,6 +1382,8 @@ class Manager(SessionTools, ConfigurationTools):
                 row = dict(t)
                 r = self.runtime.get(t['id'])
                 errors = [c for c in r['ssh'] + [r['gost']] if c.error] if r else []
+                if r and r.get('proof_replacement') and r['proof_replacement'][1].error:
+                    errors.append(r['proof_replacement'][1])
                 latest_error = max(errors, key=lambda c: getattr(c, 'error_time', 0)).error if errors else ''
                 row.update(status=r['status'] if r else 'stopped', desired_running=bool(r),
                            healthy_sessions=r['healthy'] if r else 0,
@@ -1422,6 +1620,9 @@ class Manager(SessionTools, ConfigurationTools):
                 errors.append(str(error))
         if errors:
             raise RuntimeError('Some owned components could not stop: ' + '; '.join(errors))
+        if getattr(self, 'mac_recovery', None):
+            self.mac_recovery.probes.shutdown(wait=False, cancel_futures=True)
+            self.mac_controls.cleanup()
         if self.service_lock is not None:
             if sys.platform == 'win32':
                 self.service_lock.close()

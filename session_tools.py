@@ -133,6 +133,9 @@ class SessionTools:
             transport = WindowsAuthenticationProof.options()
         args = [self.ssh_executable(), '-F', str(self.data / 'ssh_config'), '-N', '-n', *transport, 'pm_' + ident]
         child = self.make_child(args, server['name'] + ' / SSH', 'session-' + ident, ident)
+        if getattr(self, 'mac_recovery', None):
+            child.managed_mac = True
+            child.mac_socket = path
         if os.name == 'nt':
             child.windows_auth_proof = WindowsAuthenticationProof(path)
         sessions[ident] = {'child': child, 'path': path, 'directory': directory, 'status': 'connecting'}
@@ -184,7 +187,10 @@ class SessionTools:
                 record['path'].unlink(missing_ok=True)
             child.tick()
             child.ready = self.control_ready(child, record['path'])
-            record['status'] = 'connected' if child.ready else 'error' if child.blocked else 'connecting'
+            verified_ready = child.ready
+            if verified_ready and getattr(child, 'managed_mac', False):
+                verified_ready = self.mac_recovery.transport_ready(child, self.mac_root_host(child.server_id))
+            record['status'] = 'connected' if verified_ready else 'error' if child.blocked else 'connecting'
             if child.ready:
                 child.failures = 0
                 child.recovery_until = 0
