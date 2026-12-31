@@ -159,13 +159,16 @@ class LinuxManagerTests(unittest.TestCase):
         self.assertNotIn('private text', str(error.exception))
 
     def test_service_reports_platform_without_changing_mac_credential_provider(self):
-        for platform, name in [('darwin', 'Keychain'), ('linux', 'GNOME Keyring')]:
+        cases = [
+            ('darwin', 'Keychain', pm.MAC_VERSION, pm.MAC_BUILD),
+            ('linux', 'GNOME Keyring', pm.VERSION, pm.BUILD),
+        ]
+        for platform, name, version, build in cases:
             with self.subTest(platform=platform), mock.patch.object(pm.sys, 'platform', platform):
                 service = self.manager.state()['service']
                 self.assertEqual(service['platform'], platform)
                 self.assertEqual(service['credential_store'], name)
-                self.assertEqual(service['version'], pm.VERSION)
-                self.assertEqual(service['build'], pm.BUILD)
+                self.assertEqual((service['version'], service['build']), (version, build))
 
 
 class LinuxWakeTests(unittest.TestCase):
