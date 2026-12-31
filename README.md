@@ -2,14 +2,19 @@
 
 [Official website](https://kiyanibehzad.github.io/HopHarbor/)
 
-**HopHarbor 1.5.0 · build 18:** [macOS source installation](docs/macos-1.5.0.md) · [Ubuntu packages](#ubuntu-2604-lts) · [Windows Preview guide](packaging/windows/README.md) · [platform source and validation](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
+**macOS 1.5.1 · build 19:** [Download and release notes](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.1) · [Source installation](docs/macos-1.5.1.md).
 
+**Ubuntu and Windows Preview 1.5.0 · build 18:** [Download and release notes](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0) · [Ubuntu packages](#ubuntu-2604-lts) · [Windows Preview guide](packaging/windows/README.md).
 
 A desktop SSH proxy manager for **macOS** and **Ubuntu 26.04 LTS**, with a **Windows preview**, SOCKS/HTTP forwarding, SSH jump chains and connection pools.
 
-[فارسی: راهنمای نصب و استفاده](README.fa.md) · [Downloads and releases](https://github.com/kiyanibehzad/HopHarbor/releases/latest)
+[فارسی: راهنمای نصب و استفاده](README.fa.md) · [Downloads and releases](https://github.com/kiyanibehzad/HopHarbor/releases)
 
 **Code signing policy:** Windows releases remain unsigned Preview builds. [Signing readiness](docs/signing/code-signing-policy.md), [privacy policy](docs/signing/privacy-policy.md) and [experimental unsigned CI](docs/signing/README.md) describe the current preparation; SignPath acceptance is pending.
+
+## What’s new on macOS in 1.5.1
+
+HopHarbor 1.5.1 · build 19 improves macOS SSH recovery after wake or a network change. It preserves working transports where possible and handles SSH askpass closing early without a Broken pipe traceback. If your Mac runs 1.5.0 or earlier, use the [direct 1.5.1 release link](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.1) to upgrade.
 
 ## What’s new in 1.5.0
 
@@ -17,15 +22,13 @@ The macOS, Ubuntu and Windows Preview desktop panels include a tabbed SSH Termin
 
 ## Supported systems
 
-**HopHarbor 1.5.0 · build 18** is available for macOS, Ubuntu and Windows Preview. All packages use the same source tag. See the [release notes and validation](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
-
 | Operating system | Supported hardware | Latest published app | Installation |
 | --- | --- | --- | --- |
-| **macOS 13 or later** | **Apple Silicon / arm64** | 1.5.0 · build 18 (source) | [Build from source](#macos) |
+| **macOS 13 or later** | **Apple Silicon / arm64** | 1.5.1 · build 19 (source) | [Build from source](#macos) |
 | **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** or **ARM64 / arm64** | 1.5.0 · build 18 | [Download a .deb package](#ubuntu-2604-lts) or [install from source](docs/ubuntu.md#install-from-reviewed-source-instead) |
 | **Windows Preview** | Windows 11 (x64 or ARM64), Windows 10 22H2 (x64 compatibility target) | 1.5.0 · build 18 | [Setup and ZIP guide](packaging/windows/README.md) |
 
-The macOS installer targets Apple Silicon. See the [release notes](docs/release-1.5.0.md) for the scope of platform validation.
+See the [macOS installation guide](docs/macos-1.5.1.md) and [1.5.0 verification notes](docs/release-1.5.0.md) for platform requirements and validation.
 
 The native panels recover local sign-in after cookie expiry without restarting background connections. Native frame protections reject child-frame access to recovery. Existing releases remain available. [macOS](docs/macos-panel-recovery.md), [Ubuntu](docs/ubuntu-panel-recovery.md) and [Windows](docs/windows-panel-recovery.md) validation records describe the tested scope.
 
@@ -63,12 +66,14 @@ Open **HopHarbor** from Applications. Packages include the verified GOST depende
 
 ### macOS
 
+**HopHarbor 1.5.1 · build 19.** [Download the source ZIP and SHA-256 checksum](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.1).
+
 For **macOS 13+ on Apple Silicon**. The current installation method builds the app from source. It requires **Python 3.9+, Git and Xcode Command Line Tools / Swift**. To request Apple's command-line tools if they are missing, run `xcode-select --install` and finish that installation first.
 
 Review the source, then run:
 
 ```sh
-git clone --branch v1.5.0 https://github.com/kiyanibehzad/HopHarbor.git
+git clone --branch v1.5.1 https://github.com/kiyanibehzad/HopHarbor.git
 cd HopHarbor
 python3 install.py
 open "$HOME/Applications/HopHarbor.app"

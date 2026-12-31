@@ -2,14 +2,19 @@
 
 [وب‌سایت رسمی](https://kiyanibehzad.github.io/HopHarbor/fa/)
 
-**HopHarbor 1.5.0، بیلد 18:** [نصب مک از سورس](docs/macos-1.5.0.md) · [بسته‌های اوبونتو](#نصب-روی-اوبونتو) · [Windows Preview](packaging/windows/README.md) · [یادداشت انتشار و اعتبارسنجی](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
+**مک 1.5.1 · بیلد 19:** [دانلود و یادداشت انتشار](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.1) · [نصب از سورس](docs/macos-1.5.1.md).
 
+**اوبونتو و Windows Preview 1.5.0 · بیلد 18:** [دانلود و یادداشت انتشار](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0) · [بسته‌های اوبونتو](#نصب-روی-اوبونتو) · [راهنمای ویندوز](packaging/windows/README.md).
 
 مدیریت اتصال‌های SSH و پراکسی SOCKS/HTTP روی **مک و اوبونتو** و **نسخهٔ آزمایشی ویندوز**، با پنل گرافیکی و سرویس پس‌زمینه.
 
-[English guide](README.md) · [دانلود و انتشارها](https://github.com/kiyanibehzad/HopHarbor/releases/latest)
+[English guide](README.md) · [دانلود و انتشارها](https://github.com/kiyanibehzad/HopHarbor/releases)
 
 **سیاست امضای کد:** انتشارهای ویندوز همچنان Preview و بدون امضا هستند. [سیاست امضا](docs/signing/code-signing-policy.md)، [حریم خصوصی](docs/signing/privacy-policy.md) و [ساخت آزمایشی بدون امضا](docs/signing/README.md) وضعیت آماده‌سازی را توضیح می‌دهند؛ پذیرش SignPath هنوز انجام نشده است.
+
+## تازه‌های مک در 1.5.1
+
+نسخهٔ 1.5.1 بیلد 19 بازیابی اتصال‌های SSH مک پس از بیداری یا تغییر شبکه را بهتر می‌کند. تا جایی که ممکن است اتصال‌های سالم را حفظ می‌کند و بسته‌شدن زودهنگام مسیر دریافت رمز SSH را بدون خطای Broken pipe مدیریت می‌کند. اگر روی مک نسخهٔ 1.5.0 یا قدیمی‌تر دارید، برای ارتقا از [لینک مستقیم 1.5.1](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.1) استفاده کنید.
 
 ## تازه‌های 1.5.0
 
@@ -17,15 +22,13 @@
 
 ## سیستم‌های پشتیبانی‌شده
 
-**HopHarbor 1.5.0 · بیلد 18** برای مک، اوبونتو و Windows Preview عرضه شده است. همهٔ بسته‌ها از یک تگ سورس ساخته شده‌اند. [یادداشت انتشار و اعتبارسنجی](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.0).
-
 | سیستم‌عامل | سخت‌افزار | آخرین نسخهٔ منتشرشده | روش نصب |
 | --- | --- | --- | --- |
-| **macOS 13 یا جدیدتر** | **Apple Silicon / arm64** | 1.5.0 · بیلد 18 (سورس) | [ساخت از سورس](#نصب-روی-مک) |
+| **macOS 13 یا جدیدتر** | **Apple Silicon / arm64** | 1.5.1 · بیلد 19 (سورس) | [ساخت از سورس](#نصب-روی-مک) |
 | **Ubuntu 26.04 LTS Desktop** | **Intel/AMD / amd64** یا **ARM64 / arm64** | 1.5.0 · بیلد 18 | [بستهٔ deb](#نصب-روی-اوبونتو) یا [نصب از سورس](docs/ubuntu.md#install-from-reviewed-source-instead) |
 | **Windows Preview — آزمایشی** | ویندوز 11 روی x64 یا ARM64، و ویندوز 10 نسخهٔ 22H2 روی x64 به‌عنوان هدف سازگاری | 1.5.0 · بیلد 18 | [راهنمای نصب‌کننده و ZIP](packaging/windows/README.md) |
 
-نصب‌کنندهٔ مک برای Apple Silicon است. محدودهٔ اعتبارسنجی هر پلتفرم در [یادداشت انتشار](docs/release-1.5.0.md) آمده است.
+پیش‌نیازها و محدودهٔ اعتبارسنجی در [راهنمای نصب مک](docs/macos-1.5.1.md) و [گزارش اعتبارسنجی 1.5.0](docs/release-1.5.0.md) آمده است.
 
 پنل‌های بومی پس از انقضای کوکی، ورود محلی را بدون راه‌اندازی دوبارهٔ اتصال‌های پس‌زمینه بازیابی می‌کنند. حفاظت بومی فریم، دسترسی فریم فرزند به بازیابی را محدود می‌کند. انتشارهای قبلی حفظ شده‌اند. وضعیت آزمون‌های [مک](docs/macos-panel-recovery.md)، [اوبونتو](docs/ubuntu-panel-recovery.md) و [ویندوز](docs/windows-panel-recovery.md) مشخص است.
 
@@ -63,12 +66,14 @@ sudo apt install ./hopharbor_1.5.0_arm64.deb
 
 ### نصب روی مک
 
+**HopHarbor 1.5.1 · بیلد 19.** [دانلود ZIP سورس و فایل SHA-256](https://github.com/kiyanibehzad/HopHarbor/releases/tag/v1.5.1).
+
 برای **macOS 13 یا جدیدتر روی Apple Silicon**. روش فعلی، ساخت برنامه از سورس است و به **Python 3.9+، Git و Xcode Command Line Tools / Swift** نیاز دارد. اگر ابزارهای اپل نصب نیستند، ابتدا `xcode-select --install` را اجرا و نصب آن‌ها را کامل کنید.
 
 پس از بررسی سورس اجرا کنید:
 
 ```sh
-git clone --branch v1.5.0 https://github.com/kiyanibehzad/HopHarbor.git
+git clone --branch v1.5.1 https://github.com/kiyanibehzad/HopHarbor.git
 cd HopHarbor
 python3 install.py
 open "$HOME/Applications/HopHarbor.app"
